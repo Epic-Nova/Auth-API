@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\AuthenticateBearerToken;
+use App\Http\Middleware\ConfirmPublishedAuthOperation;
 use App\Http\Middleware\RequirePermission;
 use App\Http\Middleware\RequireRole;
 use App\Http\Middleware\RequireScope;
@@ -15,6 +16,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->trimStrings(except: ['fields.password', 'provider.fields.password', 'client_secret']);
+        $middleware->appendToGroup('api', ConfirmPublishedAuthOperation::class);
         $middleware->alias([
             'auth.bearer' => AuthenticateBearerToken::class,
             'required.permission' => RequirePermission::class,
@@ -23,5 +26,5 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        //
+        $exceptions->dontFlash(['fields', 'provider', 'client_secret', 'code', 'submission_nonce', 'ticket', 'token']);
     })->create();

@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\v1;
 
+use App\Models\Authentication\AttachmentTarget;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -15,8 +16,11 @@ class AttachableDataUpdateRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'AttachableDataName' => ['sometimes', 'string', 'max:64'],
+            'AttachableDataCategory' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'AttachableDataDescription' => ['sometimes', 'nullable', 'string', 'max:256'],
             'AttachableForType' => ['sometimes', 'array', 'min:1'],
-            'AttachableForType.*' => ['string', Rule::in(['Authenticatable', 'Account', 'Profile', 'AuthenticationProvider'])],
+            'AttachableForType.*' => ['string', Rule::enum(AttachmentTarget::class)],
             'AuthenticationType' => ['sometimes', Rule::in(['NoAuthenticationNeeded', 'NeedsAuthentication', 'NeedsApproval', 'NeedsApprovalAndAuthentication'])],
             'MultiFactorAuthenticationType' => ['sometimes', Rule::in(['NoMultiFactorAuthenticationNeeded', 'UseMultiFactorIfAvailable', 'ForceMultiFactor'])],
             'AuthenticationAndOrApprovalOn' => ['nullable', 'array'],
@@ -32,7 +36,7 @@ class AttachableDataUpdateRequest extends FormRequest
             'ValueMatch' => ['nullable', 'string', 'max:1024'],
             'ValueMatchType' => ['sometimes', Rule::in(['NoMatchType', 'Contains', 'StartsWith', 'EndsWith', 'RegExp'])],
             'AttachmentPossibility' => ['sometimes', 'array', 'min:1'],
-            'AttachmentPossibility.*' => ['string', Rule::in(['OnAccountCreation', 'OnApplicationCreation', 'OnProfileCreation', 'InSettings'])],
+            'AttachmentPossibility.*' => ['string', Rule::in(['OnAccountCreation', 'OnApplicationCreation', 'OnProfileCreation', 'InSettings', 'OnServerCreation'])],
             'AccessType' => ['sometimes', Rule::in(['NoAccess', 'PublicAvailable', 'NeedsAuthentication', 'NeedsExtraMultiFactorAuthenticationIfAvailable', 'TrustedApplicationsOnly'])],
         ];
     }

@@ -9,6 +9,10 @@ use App\Models\AuthenticatableUpdateLog;
 use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\AuthenticationProvider;
 use App\Models\Authentication\IssuedToken;
+use App\Models\Authentication\Server;
+use App\Models\Authorisation\BannedAuthenticatable;
+use App\Services\Authentication\AuthenticationChallengeService;
+use App\Services\Authentication\RefreshSession;
 use App\Traits\IssuedTokenTrait;
 use App\Traits\LoginTokenTrait;
 use Illuminate\Http\Client\ConnectionException;
@@ -51,14 +55,6 @@ class AuthenticationController extends Controller
         $data = $request->validated();
 
         $authenticatable = Authenticatable::query()
-            ->with([
-                'account.profile',
-                'roles.permissions',
-                'roles.scopes',
-                'permissions',
-                'permissionCollections',
-                'roles.permissionCollections',
-            ])
             ->where('AuthenticatableIdentifier', $data['authenticatable_identifier'])
             ->first();
 
@@ -66,6 +62,10 @@ class AuthenticationController extends Controller
             return response()->json([
                 'error' => 'Authenticatable not found.',
             ], 404);
+        }
+
+        if ($authenticatable->AuthenticatableType === 'Application' && Server::query()->whereKey($authenticatable->getKey())->exists()) {
+            return response()->json(['error' => 'Server identities require server login.'], 403);
         }
 
         $provider = AuthenticationProvider::query()
@@ -83,6 +83,10 @@ class AuthenticationController extends Controller
             return response()->json([
                 'error' => 'Authentication provider does not support user login.',
             ], 403);
+        }
+        if ($authenticatable->AuthenticatableType === 'Account'
+            || AuthenticationChallengeService::requiresCredentialChallenge($provider->ProviderFriendlyIdentifier)) {
+            return response()->json(['error' => 'Use a Nova ID challenge for this authentication provider.'], 403);
         }
 
         $providerParameters = $provider->parameters()->get();
@@ -160,38 +164,13 @@ class AuthenticationController extends Controller
             }
         }
 
-        $roles = $authenticatable->roles;
-        $roleIdentifiers = $roles->pluck('RoleIdentifier')->unique()->values()->all();
-        $rolePermissions = $roles->flatMap->permissions;
-        $roleScopes = $roles->flatMap->scopes;
-
-        $permissions = collect()
-            ->merge($authenticatable->permissions->pluck('PermissionIdentifier'))
-            ->merge($rolePermissions->pluck('PermissionIdentifier'))
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
-
-        $scopes = collect()
-            ->merge($roleScopes->pluck('ScopeIdentifier'))
-            ->merge($authenticatable->permissions->pluck('PermissionScope'))
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
-
-        $audiences = collect($roleScopes->pluck('ScopeShard'))
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
-
-        if ($audiences === []) {
-            $audiences = ['com.epicnova.shard.core'];
-        }
+        $authenticatable->load('account.profile');
+        $privileges = RefreshSession::privileges($authenticatable);
 
         $accountIdentifier = $authenticatable->account?->AccountIdentifier;
+        if ($accountIdentifier !== null && BannedAuthenticatable::blocksGlobalAccess($accountIdentifier)) {
+            return response()->json(['error' => 'Invalid credentials.'], 401);
+        }
         $profileIdentifier = $authenticatable->account?->profile?->ProfileIdentifier;
 
         $subjects = array_values(array_filter([
@@ -205,10 +184,10 @@ class AuthenticationController extends Controller
         $lifetime = (int) config('auth.jwt.access_ttl', 3600);
 
         $tokens = $this->generateTokenPair(
-            $audiences,
-            $scopes,
-            $permissions,
-            $roleIdentifiers,
+            $privileges['aud'],
+            $privileges['Scopes'],
+            $privileges['Permissions'],
+            $privileges['Roles'],
             $subjects,
             $lifetime,
             0,
@@ -235,31 +214,14 @@ class AuthenticationController extends Controller
         ]);
     }
 
-    public function refresh(Request $request): JsonResponse
+    public function refresh(Request $request, RefreshSession $sessions): JsonResponse
     {
-        $payload = $this->resolveBearerPayload($request);
+        $tokens = $sessions->rotate($request->bearerToken());
+        if ($tokens === null) {
+            return response()->json(['error' => 'Invalid refresh credential.'], 401, ['Cache-Control' => 'no-store']);
+        }
 
-        $tokens = $this->generateTokenPair(
-            $payload['aud'] ?? [],
-            $payload['Scopes'] ?? [],
-            $payload['Permissions'] ?? [],
-            $payload['Roles'] ?? [],
-            $payload['sub'] ?? [],
-            (int) config('auth.jwt.access_ttl', 3600),
-            0,
-            is_string($payload['CurrentProfile'] ?? null) ? $payload['CurrentProfile'] : null
-        );
-
-        $this->revokeIssuedTokenByJti($payload['jti'] ?? null);
-
-        return response()->json([
-            'token_type' => 'Bearer',
-            'expires_in' => (int) config('auth.jwt.access_ttl', 3600),
-            'access_token' => $tokens['access_token'],
-            'refresh_token' => $tokens['refresh_token'],
-            'access_token_jti' => $tokens['access_token_jti'],
-            'refresh_token_jti' => $tokens['refresh_token_jti'],
-        ]);
+        return response()->json($tokens, headers: ['Cache-Control' => 'no-store']);
     }
 
     public function validate(Request $request): JsonResponse
@@ -275,7 +237,10 @@ class AuthenticationController extends Controller
     public function revoke(Request $request): JsonResponse
     {
         $payload = $this->resolveBearerPayload($request);
-        $this->revokeIssuedTokenByJti($request->string('jti')->toString() ?: ($payload['jti'] ?? null));
+        $subject = $payload['jti'];
+        $requested = $request->validate(['jti' => ['sometimes', 'required', 'string', 'max:255']])['jti'] ?? $subject;
+        abort_unless(hash_equals($subject, $requested), 403);
+        $this->revokeIssuedTokenByJti($subject);
 
         return response()->json([
             'status' => 'revoked',
@@ -293,13 +258,6 @@ class AuthenticationController extends Controller
             'token_state' => $issuedToken?->TokenState,
             'token_expiry' => $issuedToken?->TokenExpiry,
         ]);
-    }
-
-    public function exchange(Request $request): JsonResponse
-    {
-        return response()->json([
-            'status' => 'not_implemented',
-        ], 501);
     }
 
     public function listImpersonations(Request $request): JsonResponse
@@ -381,22 +339,34 @@ class AuthenticationController extends Controller
 
     public function lookupIssuedTokens(Request $request): JsonResponse
     {
-        $authenticatableIdentifier = $request->string('authenticatable_identifier')->toString();
-
-        $query = IssuedToken::query();
-        if ($authenticatableIdentifier !== '') {
-            $query->where('IssuedToAuthenticatable', $authenticatableIdentifier);
-        }
+        $input = $request->validate([
+            'authenticatable_identifier' => ['required', 'uuid'],
+            'page' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'between:1,100'],
+        ]);
+        $tokens = IssuedToken::query()
+            ->where('TokenType', 'Access')
+            ->where('IssuedToAuthenticatable', $input['authenticatable_identifier'])
+            ->orderByDesc('IssuedAt')
+            ->orderBy('IssuedTokenJTI')
+            ->paginate($input['per_page'] ?? 20, [
+                'IssuedTokenJTI', 'IssuedToAuthenticatable', 'TokenType', 'TokenState', 'IssuedAt', 'TokenExpiry',
+            ], 'page', $input['page'] ?? 1);
 
         return response()->json([
-            'issued_tokens' => $query->orderByDesc('IssuedAt')->get(),
+            'issued_tokens' => $tokens->items(),
+            'pagination' => ['page' => $tokens->currentPage(), 'per_page' => $tokens->perPage(), 'total' => $tokens->total()],
         ]);
     }
 
     public function revokeIssuedToken(Request $request): JsonResponse
     {
-        $tokenJti = $request->string('jti')->toString();
-        $revoked = $this->revokeIssuedTokenByJti($tokenJti !== '' ? $tokenJti : null);
+        $input = $request->validate(['jti' => ['required', 'string', 'max:128']]);
+        $token = IssuedToken::query()->where('TokenType', 'Access')->find($input['jti'], ['IssuedTokenJTI']);
+        $revoked = $token !== null && $token->getKey() === $input['jti'];
+        if ($revoked) {
+            IssuedToken::query()->where('TokenType', 'Access')->whereKey($token->getKey())->update(['TokenState' => 'Revoked']);
+        }
 
         return response()->json([
             'status' => $revoked ? 'revoked' : 'not_found',
@@ -405,14 +375,12 @@ class AuthenticationController extends Controller
 
     public function revokeAllIssuedTokens(Request $request): JsonResponse
     {
-        $authenticatableIdentifier = $request->string('authenticatable_identifier')->toString();
-
-        $query = IssuedToken::query();
-        if ($authenticatableIdentifier !== '') {
-            $query->where('IssuedToAuthenticatable', $authenticatableIdentifier);
-        }
-
-        $query->update(['TokenState' => 'Revoked']);
+        $input = $request->validate(['authenticatable_identifier' => ['required', 'uuid']]);
+        IssuedToken::query()
+            ->where('TokenType', 'Access')
+            ->where('IssuedToAuthenticatable', $input['authenticatable_identifier'])
+            ->where('TokenState', '!=', 'Revoked')
+            ->update(['TokenState' => 'Revoked']);
 
         return response()->json([
             'status' => 'revoked_all',
@@ -422,16 +390,10 @@ class AuthenticationController extends Controller
     private function resolveBearerPayload(Request $request): array
     {
         $payload = $request->attributes->get('bearer_payload');
-        if (is_array($payload) && $payload !== []) {
-            return $payload;
-        }
+        abort_unless(is_array($payload) && is_string($payload['jti'] ?? null) && $payload['jti'] !== ''
+            && ($payload['token_use'] ?? null) !== IssuedToken::WORKLOAD_USE, 401);
 
-        $bearerToken = $request->bearerToken();
-        if (! is_string($bearerToken) || $bearerToken === '') {
-            return [];
-        }
-
-        return $this->verifyAndDecodeToken($bearerToken);
+        return $payload;
     }
 
     private function revokeIssuedTokenByJti(?string $jti): bool
@@ -441,7 +403,7 @@ class AuthenticationController extends Controller
         }
 
         $issuedToken = IssuedToken::query()->find($jti);
-        if (! $issuedToken) {
+        if (! $issuedToken || $issuedToken->isWorkload()) {
             return false;
         }
 

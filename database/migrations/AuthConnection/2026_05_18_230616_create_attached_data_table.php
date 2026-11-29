@@ -19,7 +19,7 @@ return new class extends Migration
             $table->string('AttachedOnIdentifier', 36)
                 ->comment('The identifier of the entity this data is attached to.');
 
-            $table->enum('AttachedOn', ['Authenticatable', 'Account', 'Profile', 'AuthenticationProvider'])
+            $table->enum('AttachedOn', ['Authenticatable', 'Account', 'Profile', 'AuthenticationProvider', 'Server'])
                 ->default('Authenticatable')
                 ->comment('The entity type this data is attached to.');
 

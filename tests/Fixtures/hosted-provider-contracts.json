@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "providers": [
+    {
+      "provider_id": "com.epicnova.authentication_provider.password",
+      "version": "1.2.0",
+      "sha256": "00c31abb64a8b809d0c169b145d1d45c9315622eb0079fbee010e22d6e04bdc2",
+      "contract": {
+        "id": "com.epicnova.authentication_provider.password",
+        "kind": "password",
+        "contract_version": "1.0.0",
+        "label_key": "auth.provider.password.label",
+        "description_key": "auth.provider.password.description",
+        "recovery": {
+          "link": {
+            "label_key": "auth.action.forgot_password",
+            "placement": "password_step_footer"
+          },
+          "request": {
+            "path": "/api/v1/authentication/password/reset/request",
+            "step": {
+              "id": "password-reset-request",
+              "type": "knowledge",
+              "label_key": "auth.password_recovery.request.title",
+              "fields": [
+                {
+                  "id": "email",
+                  "type": "email",
+                  "label_key": "auth.password_recovery.field.email",
+                  "autocomplete": "email",
+                  "input_mode": "email",
+                  "required": true,
+                  "masked": false,
+                  "validation": {
+                    "min_length": 3,
+                    "max_length": 320
+                  }
+                }
+              ]
+            }
+          },
+          "complete": {
+            "path": "/api/v1/authentication/password/reset/complete",
+            "step": {
+              "id": "password-reset-complete",
+              "type": "knowledge",
+              "label_key": "auth.password_recovery.complete.title",
+              "fields": [
+                {
+                  "id": "password",
+                  "type": "password",
+                  "label_key": "auth.password_recovery.field.password",
+                  "autocomplete": "new-password",
+                  "input_mode": "text",
+                  "required": true,
+                  "masked": true,
+                  "validation": {
+                    "min_length": 12,
+                    "max_length": 72
+                  }
+                },
+                {
+                  "id": "password_confirmation",
+                  "type": "password",
+                  "label_key": "auth.password_recovery.field.password_confirmation",
+                  "autocomplete": "new-password",
+                  "input_mode": "text",
+                  "required": true,
+                  "masked": true,
+                  "validation": {
+                    "min_length": 12,
+                    "max_length": 72
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "status": "available",
+        "actions": {
+          "start": {
+            "method": "POST",
+            "path": "/api/v1/authentication/challenges"
+          },
+          "submit": {
+            "method": "POST",
+            "path": "/api/v1/authentication/challenges/{challenge_id}/steps/{step_id}"
+          }
+        },
+        "steps": [
+          {
+            "id": "password",
+            "type": "knowledge",
+            "label_key": "auth.step.password.label",
+            "fields": [
+              {
+                "id": "password",
+                "type": "password",
+                "label_key": "auth.field.password.label",
+                "autocomplete": "current-password",
+                "input_mode": "text",
+                "required": true,
+                "masked": true,
+                "validation": {
+                  "min_length": 1,
+                  "max_length": 512
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "provider_id": "com.epicnova.authentication_provider.totp",
+      "version": "1.2.0",
+      "sha256": "c5f53c058cd9bdb88913bfdba357367074d1dc771bffb6a9e6c7367dfac203ee",
+      "contract": {
+        "id": "com.epicnova.authentication_provider.totp",
+        "kind": "two-factor",
+        "contract_version": "1.0.0",
+        "label_key": "auth.provider.totp.label",
+        "description_key": "auth.provider.totp.description",
+        "status": "available",
+        "actions": {
+          "submit": {
+            "method": "POST",
+            "path": "/api/v1/authentication/challenges/{challenge_id}/steps/{step_id}"
+          }
+        },
+        "steps": [
+          {
+            "id": "totp",
+            "type": "possession",
+            "label_key": "auth.step.totp.label",
+            "fields": [
+              {
+                "id": "code",
+                "type": "otp",
+                "label_key": "auth.field.totp_code.label",
+                "autocomplete": "one-time-code",
+                "input_mode": "numeric",
+                "required": true,
+                "masked": false,
+                "validation": {
+                  "min_length": 6,
+                  "max_length": 6,
+                  "pattern": "^[0-9]{6}$"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -6,7 +6,7 @@
 A modular foundation for studios, games, community services and independent storefronts. Shared identity, infrastructure and distribution should reduce the need to build the same foundations repeatedly without forcing studios into a single brand or business model.
 
 ## Architecture
-- Nova Wars: central website and ecosystem entry point.
+- Novaverse, the central website and ecosystem entry point.
 - Auth API: identity, authentication, authorization, provider-based login, OAuth, roles, permissions, scopes, shards and token lifecycle. No universal downstream data access.
 - Profile API and Payment API: independent owners of their respective domains.
 - Shared login packages: standardized integration and authorization checks.
@@ -17,10 +17,34 @@ A modular foundation for studios, games, community services and independent stor
 - CDN: access-controlled distribution, including private chat attachments.
 
 ## Identity and data
-Authenticatable is the common identity foundation; accounts and profiles represent human identities, while server profiles represent applications. Vault roles and permission collections define allowed operations. Attachable Data defines extensible data types and restrictions; Attached Data and temporary attachments hold values. Authorization must combine resource ownership, tenant boundaries, operation permissions and assurance requirements (including MFA or identity verification). Verification references should avoid retaining identity documents; encryption alone does not establish anonymity.
+Authenticatable is the common identity foundation. Accounts and profiles represent human identities. A Shard becomes a server profile when it is bound to an Application UUID. It retains its own ShardIdentifier, profile public key and hierarchy. Vault roles and permission collections define allowed operations. Attachable Data defines extensible data types and restrictions. Attached Data and temporary attachments hold values. Authorization must combine resource ownership, tenant boundaries, operation permissions and assurance requirements, including MFA or identity verification. Verification references should avoid retaining identity documents. Encryption alone does not establish anonymity.
+
+## Authentication provider ownership
+
+Authentication providers own the rules, validation, cryptography and workflow
+for their credential type. The password provider owns password policy,
+hashing, verification and recovery. Auth API owns identity lookup, access
+decisions, token lifecycle and authenticated storage of provider state. It
+dispatches provider actions through the gateway to the selected provider
+host. Provider packages receive the inputs required for their action and
+return typed results for Auth to commit against the identified account.
+
+Password and TOTP are hosted provider APIs. Their versioned packages publish
+login fields and actions in a provider contract. Deployment validates each
+contract against the package ID, release and artifact digest, then supplies the
+read-only catalog through AUTH_PROVIDER_CONTRACT_MANIFEST_FILE. Auth seeds
+provider definitions and field metadata from that catalog after migration and
+uses the same data for Nova ID discovery. Hosted verification is routed by the
+gateway, with Celestia Primary selecting an eligible provider host.
+
+A verified provider process receives only the account material for its current
+challenge. A standalone Application API credential requires an explicitly
+provisioned identity with its own workload binding and access policy. A package
+ID and its artifact digest identify the release and cannot authorize access to
+another account's attached data.
 
 ## Next milestone: server login
-Port the legacy concept into the new Auth API as a dedicated controller. Resolve the registered server profile, its public key and permissions server-side. Query Celestia Nova through an authenticated gateway for application-specific active IP addresses; the gateway may coordinate through RabbitMQ and the primary instance. Reject unknown, stale or unavailable registrations. Issue a short-lived signed JWT, encrypt it to the registered public key using authenticated hybrid encryption, and return only ciphertext. The instance decrypts using its KeyForge-provisioned private key. Register tokens for revocation; do not issue refresh tokens to workloads. No client-supplied key or scope may override policy.
+The Auth API resolves the registered Shard profile and its Application privileges. The authenticated Celestia authority must confirm the Shard, deployment lifetime, source IP and instance public key from KeyForge. After confirmation, Auth API signs a PS512 JWT, encrypts it to that instance key and returns the ciphertext. Each token has its own identifier and is bound to one deployment lifetime. Workload tokens have a configurable finite expiry ceiling and no refresh credential. Validation checks the registry, current instance state and key. Termination revokes the tokens of the affected instance. The live authority and termination transport are pending. [Implementation notes and schema upgrade](SERVER-LOGIN-TODO.md)
 
 ## Community and launcher
 Reviewed community contributions may extend hosted services; independently hosted APIs remain external trust boundaries. Versioned capability schemas support dynamic calls and SDK generation. A Flutter launcher renders declarative studio-specific configurations and extensions. Studios can operate branded stores, payment models and publish to the shared store. Third-party platform integrations depend on supported interfaces and licensing. Community roles must not expose private payment, bank or chat data. User consent and narrowly delegated permissions are required where appropriate.
@@ -34,7 +58,7 @@ Desired-state reconciliation, automatic self-healing, horizontal scaling, rollin
 ## Security review checklist
 - Explicit route/action/HTTP-method allowlists; deny by default, including reflection-based routing.
 - Validate JWT signature, issuer, audience, expiry, not-before, token type and registry state; separate refresh and access semantics; authorize revocation ownership and recompute permissions on refresh.
-- Short-lived tokens, secure random identifiers, optional proof of possession, per-instance keys, rotation and revocation.
+- Short-lived user tokens, instance-bound workload tokens with a finite expiry ceiling, secure random identifiers, optional proof of possession, per-instance keys, rotation and revocation.
 - Bind workload registration and heartbeat updates to authorized deployment identity; prevent identity overwrite and stale IP reuse. Trust forwarded addresses only from configured proxies.
 - Fail closed on unavailable authorization or stale registry data; rate-limit token issuance.
 - Enforce tenant, record and field isolation independently in brokers and resource services; prevent role escalation and excessive delegation.

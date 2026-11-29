@@ -6,6 +6,7 @@ use App\Models\Authentication\Account;
 use App\Models\Authentication\ApprovalEntityData;
 use App\Models\Authentication\AttachedAuthenticationProvider;
 use App\Models\Authentication\AttachedData;
+use App\Models\Authentication\AttachmentTarget;
 use App\Models\Authentication\AuthenticatableUpdateLog;
 use App\Models\Authentication\AuthenticationProvider;
 use App\Models\Authentication\IssuedToken;
@@ -13,6 +14,7 @@ use App\Models\Authentication\TemporarilyAttachedData;
 use App\Models\Authorisation\Permission;
 use App\Models\Authorisation\PermissionCollection;
 use App\Models\Authorisation\Role;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -52,7 +54,7 @@ trait AuthenticatableRelationsTrait
             'AuthenticationProviderIdentifier',
             'AuthenticatableIdentifier',
             'AuthenticationProviderIdentifier'
-        )->withPivot(['bIsPrimary', 'ProviderData', 'ProviderState', 'CreatedAt']);
+        )->withPivot(['bIsPrimary', 'ProviderState', 'CreatedAt']);
     }
 
     /**
@@ -60,7 +62,8 @@ trait AuthenticatableRelationsTrait
      */
     public function attachedData(): MorphMany
     {
-        return $this->morphMany(AttachedData::class, 'attachedOn', 'AttachedOn', 'AttachedOnIdentifier');
+        return $this->morphMany(AttachedData::class, 'attachedOn', 'AttachedOn', 'AttachedOnIdentifier')
+            ->whereHas('attachableData', fn (Builder $definitions) => $definitions->forTarget(AttachmentTarget::Authenticatable));
     }
 
     /**
@@ -73,7 +76,7 @@ trait AuthenticatableRelationsTrait
             'attachedOn',
             'AttachedOn',
             'AttachedOnIdentifier'
-        );
+        )->whereHas('attachableData', fn (Builder $definitions) => $definitions->forTarget(AttachmentTarget::Authenticatable));
     }
 
     /**

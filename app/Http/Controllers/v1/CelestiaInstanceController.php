@@ -4,6 +4,9 @@ namespace App\Http\Controllers\v1;
 
 use App\Http\Controllers\CapabilityDiscoveryController;
 use App\Http\Controllers\Controller;
+use App\Models\Authentication\OAuthClient;
+use App\Models\Authentication\Server;
+use App\Services\Authentication\ProviderMeshPrincipal;
 use App\Services\BearerTokenService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -12,7 +15,11 @@ use Throwable;
 
 class CelestiaInstanceController extends Controller
 {
-    private const CACHE_INDEX = 'celestia:mesh:instances';
+    private const CACHE_INDEX = 'celestia:mesh:v2:instances';
+
+    private const CACHE_RECORD_PREFIX = 'celestia:mesh:v2:instance:';
+
+    private const MAX_ACTIVE_INSTANCES = 256;
 
     /** @required-permission mesh.registry.read */
     public function index(Request $request, BearerTokenService $tokens): JsonResponse
@@ -27,23 +34,43 @@ class CelestiaInstanceController extends Controller
     }
 
     /** @required-permission mesh.registry.write */
-    public function heartbeat(Request $request, BearerTokenService $tokens): JsonResponse
+    public function heartbeat(Request $request): JsonResponse
     {
-        if (! $this->allows($request, $tokens, 'mesh.registry.write')) return response()->json(['error' => 'forbidden'], 403);
         $data = $request->validate([
-            'instance_id' => ['required', 'string', 'max:128', 'regex:/^[A-Za-z0-9._:-]+$/'],
-            'mesh_endpoint' => ['required', 'url', 'max:2048'],
+            'instance_id' => ['required', 'string', 'max:128', 'regex:/\A[A-Za-z0-9][A-Za-z0-9._:-]*\z/'],
+            'mesh_endpoint' => ['required', 'url:http,https', 'max:2048'],
             'health' => ['required', 'in:healthy,degraded,unhealthy'],
             'operator_priority' => ['nullable', 'integer', 'min:0', 'max:1000000'],
             'uptime_seconds' => ['nullable', 'integer', 'min:0'],
             'capabilities' => ['nullable', 'array', 'max:128'],
             'capabilities.*' => ['string', 'max:128'],
         ]);
-        $ttl = max(10, (int) config('celestia.mesh.heartbeat_ttl_seconds', 45));
-        $record = array_merge($data, ['last_seen_at' => now()->toIso8601String(), 'expires_at' => now()->addSeconds($ttl)->toIso8601String()]);
-        Cache::put('celestia:mesh:instance:'.$data['instance_id'], $record, now()->addSeconds($ttl));
-        $ids = Cache::get(self::CACHE_INDEX, []); $ids[$data['instance_id']] = true;
-        Cache::put(self::CACHE_INDEX, $ids, now()->addDay());
+        if (! $this->canPublish($request->attributes->get('bearer_payload', []), $data)) {
+            return response()->json(['error' => 'forbidden'], 403);
+        }
+        $ttl = max(10, min(300, (int) config('celestia.mesh.heartbeat_ttl_seconds', 45)));
+        $accepted = Cache::lock(self::CACHE_INDEX.':lock', 5)->get(function () use ($data, $ttl): bool {
+            $ids = $this->activeIds();
+            $id = $data['instance_id'];
+            if (! isset($ids[$id]) && count($ids) >= self::MAX_ACTIVE_INSTANCES) {
+                return false;
+            }
+
+            $seenAt = now();
+            $expiresAt = $seenAt->copy()->addSeconds($ttl);
+            $record = [...$data, 'last_seen_at' => $seenAt->toIso8601String(), 'expires_at' => $expiresAt->toIso8601String()];
+            if (! Cache::put(self::CACHE_RECORD_PREFIX.$id, $record, $expiresAt)) {
+                return false;
+            }
+
+            $ids[$id] = $expiresAt->timestamp;
+
+            return Cache::put(self::CACHE_INDEX, $ids, 300);
+        });
+        if (! $accepted) {
+            return response()->json(['error' => 'mesh_registry_unavailable'], 503);
+        }
+
         return response()->json(['status' => 'accepted', 'heartbeat_ttl_seconds' => $ttl]);
     }
 
@@ -63,18 +90,64 @@ class CelestiaInstanceController extends Controller
 
     private function activeInstances(): array
     {
-        $out = [];
-        foreach (array_keys(Cache::get(self::CACHE_INDEX, [])) as $id) {
-            if ($record = Cache::get('celestia:mesh:instance:'.$id)) $out[] = $record;
-        }
+        $keys = array_map(static fn (string|int $id): string => self::CACHE_RECORD_PREFIX.$id, array_keys($this->activeIds()));
+        $out = array_values(array_filter(Cache::many($keys), 'is_array'));
         usort($out, fn (array $a, array $b) => $a['instance_id'] <=> $b['instance_id']);
+
         return $out;
+    }
+
+    /** @return array<string, int> */
+    private function activeIds(): array
+    {
+        $now = now()->timestamp;
+
+        return array_filter(Cache::get(self::CACHE_INDEX, []), static fn (int $expiry): bool => $expiry > $now);
+    }
+
+    private function canPublish(array $claims, array $data): bool
+    {
+        $id = $data['instance_id'];
+        $endpoint = $data['mesh_endpoint'];
+        $url = parse_url($endpoint);
+        if ($url === false || isset($url['user']) || isset($url['pass']) || isset($url['query']) || isset($url['fragment'])) {
+            return false;
+        }
+
+        $providerHost = config('celestia.mesh.provider_host_instance_id');
+        if (ProviderMeshPrincipal::allows($claims, 'mesh.registry.write')) {
+            return $id === $providerHost && $endpoint === config('celestia.mesh.provider_host_endpoint');
+        }
+
+        $clientId = $claims['client_id'] ?? null;
+        $scopes = $claims['Scopes'] ?? null;
+        if ($id === $providerHost || ! is_string($clientId) || ($claims['sub'] ?? null) !== ['client_id:'.$clientId]
+            || ($claims['grant_type'] ?? null) !== 'client_credentials' || ($claims['aud'] ?? null) !== ['celestianova']
+            || ! is_array($scopes) || ! in_array('mesh.registry.write', $scopes, true)) {
+            return false;
+        }
+
+        $client = OAuthClient::query()->find($clientId);
+        if ($client?->getKey() !== $clientId || ! $client->IsActive || $client->ApplicationIdentity === null
+            || ! in_array('mesh.registry.write', $client->AllowedScopes ?? [], true)
+            || ! in_array('celestianova', $client->AllowedAudiences ?? [], true)) {
+            return false;
+        }
+
+        $server = Server::query()->with('authenticatable')->find($client->ApplicationIdentity);
+        $binding = $server?->InfrastructureBootstrap['mesh_registry'][$id] ?? null;
+        $allowedCapabilities = $binding['capabilities'] ?? [];
+
+        return $server?->authenticatable !== null && $server->bIsActive && is_array($binding)
+            && ($binding['endpoint'] ?? null) === $endpoint
+            && is_array($allowedCapabilities) && array_diff($data['capabilities'] ?? [], $allowedCapabilities) === [];
     }
 
     private function allows(Request $request, BearerTokenService $tokens, string $scope): bool
     {
         try { $payload = $tokens->resolvePayloadFromBearer($request->bearerToken()); }
         catch (Throwable) { return false; }
-        return in_array($scope, $payload['Scopes'] ?? [], true);
+        return in_array($scope, $payload['Scopes'] ?? [], true)
+            && (in_array($scope, $payload['Permissions'] ?? [], true) || ProviderMeshPrincipal::allows($payload, $scope));
     }
 }

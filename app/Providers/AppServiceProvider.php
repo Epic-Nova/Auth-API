@@ -4,8 +4,20 @@ namespace App\Providers;
 
 use App\Models\Authentication\Account;
 use App\Models\Authentication\Authenticatable;
+use App\Models\Authentication\AuthenticationProvider;
 use App\Models\Authentication\Profile;
+use App\Models\Authentication\Server;
+use App\Services\Health\AuthMailWorkerHeartbeat;
+use App\Services\InfrastructureReadiness;
+use App\Services\KeyForgeInstanceAuthority;
+use App\Services\ServerInstanceAuthority;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Foundation\Events\DiagnosingHealth;
+use Illuminate\Queue\Events\JobExceptionOccurred;
+use Illuminate\Queue\Events\JobProcessed;
+use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\Looping;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -15,7 +27,16 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $url = (string) config('infrastructure.keyforge_authority_url');
+        $tokenFile = (string) config('infrastructure.keyforge_authority_token_file');
+
+        if ($url !== '' && $tokenFile !== '') {
+            $this->app->singleton(ServerInstanceAuthority::class, fn () => new KeyForgeInstanceAuthority(
+                $url,
+                $tokenFile,
+                (bool) config('infrastructure.keyforge_authority_allow_internal_http'),
+            ));
+        }
     }
 
     /**
@@ -23,10 +44,20 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        if (config('infrastructure.readiness_enabled')) {
+            Event::listen(DiagnosingHealth::class, InfrastructureReadiness::class);
+        }
+        if (app()->runningInConsole()) {
+            Event::listen([Looping::class, JobProcessing::class, JobProcessed::class, JobExceptionOccurred::class],
+                [AuthMailWorkerHeartbeat::class, 'record']);
+        }
+
         Relation::enforceMorphMap([
             'Authenticatable' => Authenticatable::class,
             'Account' => Account::class,
             'Profile' => Profile::class,
+            'AuthenticationProvider' => AuthenticationProvider::class,
+            'Server' => Server::class,
         ]);
     }
 }

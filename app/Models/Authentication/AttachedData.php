@@ -3,13 +3,18 @@
 namespace App\Models\Authentication;
 
 use App\Traits\Relations\AttachedDataRelationsTrait;
+use Database\Factories\AttachedDataFactory;
+use Illuminate\Database\Eloquent\Attributes\UseFactory;
+use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
+#[UseFactory(AttachedDataFactory::class)]
 class AttachedData extends Model
 {
     use AttachedDataRelationsTrait;
     use HasFactory;
+    use HasUlids;
 
     protected $connection = 'AuthConnection';
 

@@ -4,12 +4,14 @@ namespace App\Http\Controllers\v1;
 
 use App\Http\Controllers\CapabilityDiscoveryController;
 use App\Http\Controllers\Controller;
+use App\Models\Authentication\Account;
 use App\Models\Authentication\Profile;
 use App\Models\Authentication\RejectedRequestForProfileIdentifier;
 use App\Models\Authentication\ReservedProfileIdentifier;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class ProfileController extends Controller
 {
@@ -18,7 +20,7 @@ class ProfileController extends Controller
      */
     public function index(): JsonResponse
     {
-        $myCapabilities = CapabilityDiscoveryController::getCapabilitiesForFeature('v1', 'profile');
+        $myCapabilities = CapabilityDiscoveryController::getCapabilitiesForFeature('v1', 'profiles');
 
         return response()->json([
             'feature' => 'profile',
@@ -97,16 +99,18 @@ class ProfileController extends Controller
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'account_identifier' => 'required|string',
-            'profile_name' => 'required|string|max:255',
-            'profile_description' => 'nullable|string|max:1024',
+            'account_identifier' => ['required', 'uuid', Rule::exists(Account::class, 'AccountIdentifier')->whereNull('DeletedAt')->whereNull('ClosedAt')],
+            'profile_name' => ['required', 'string', 'max:32'],
+            'profile_hashtag_identifier' => ['required', 'string', 'regex:/\A[A-Za-z0-9]{4}\z/'],
+            'profile_nickname' => ['sometimes', 'required', 'string', 'max:64'],
         ]);
 
         $profile = Profile::query()->create([
-            'ProfileIdentifier' => Str::uuid(),
+            'ProfileIdentifier' => (string) Str::ulid(),
             'AccountIdentifier' => $validated['account_identifier'],
             'ProfileName' => $validated['profile_name'],
-            'ProfileDescription' => $validated['profile_description'] ?? null,
+            'ProfileHashtagIdentifier' => $validated['profile_hashtag_identifier'],
+            'ProfileNickname' => $validated['profile_nickname'] ?? $validated['profile_name'],
             'bIsProfilePublic' => false,
             'bIsProfileSearchable' => false,
             'bIsProfileVerified' => false,
@@ -131,8 +135,9 @@ class ProfileController extends Controller
         }
 
         $validated = $request->validate([
-            'profile_name' => 'nullable|string|max:255',
-            'profile_description' => 'nullable|string|max:1024',
+            'profile_name' => ['sometimes', 'required', 'string', 'max:32'],
+            'profile_hashtag_identifier' => ['sometimes', 'required', 'string', 'regex:/\A[A-Za-z0-9]{4}\z/'],
+            'profile_nickname' => ['sometimes', 'required', 'string', 'max:64'],
             'is_public' => 'nullable|boolean',
             'is_searchable' => 'nullable|boolean',
             'is_verified' => 'nullable|boolean',
@@ -143,8 +148,11 @@ class ProfileController extends Controller
         if (isset($validated['profile_name'])) {
             $updateData['ProfileName'] = $validated['profile_name'];
         }
-        if (isset($validated['profile_description'])) {
-            $updateData['ProfileDescription'] = $validated['profile_description'];
+        if (isset($validated['profile_hashtag_identifier'])) {
+            $updateData['ProfileHashtagIdentifier'] = $validated['profile_hashtag_identifier'];
+        }
+        if (isset($validated['profile_nickname'])) {
+            $updateData['ProfileNickname'] = $validated['profile_nickname'];
         }
         if (isset($validated['is_public'])) {
             $updateData['bIsProfilePublic'] = $validated['is_public'];

@@ -1,0 +1,433 @@
+<?php
+
+use App\Models\Authentication\AttachableData;
+use App\Models\Authentication\AttachedData;
+use App\Models\Authentication\Server;
+use App\Models\Authorisation\Permission;
+use App\Models\Authorisation\Role;
+use App\Models\Authorisation\Scope;
+use App\Services\BearerTokenService;
+use App\Services\EndpointSchemaManifest;
+use App\Services\EndpointSchemaPublication;
+use App\Services\NetworkApplicationOwnership;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+
+beforeEach(function () {
+    $database = ['driver' => 'sqlite', 'database' => ':memory:', 'foreign_key_constraints' => true];
+    config([
+        'database.connections.AuthConnection' => $database,
+        'database.connections.RestrictionsConnection' => $database,
+    ]);
+    DB::purge('AuthConnection');
+    DB::purge('RestrictionsConnection');
+    Schema::connection('AuthConnection')->create('AttachableData', function (Blueprint $table): void {
+        $table->string('AttachableDataName', 64)->primary();
+        $table->string('AttachableDataCategory')->nullable();
+        $table->string('AttachableDataDescription')->nullable();
+        $table->string('AttachableForType');
+        $table->string('AttachmentPossibility')->default('InSettings');
+        $table->string('AccessType')->default('NeedsAuthentication');
+        $table->boolean('bCanHaveMultiple')->default(true);
+        $table->integer('MaxAllowedCharacters')->default(128);
+    });
+    foreach ([
+        'AuthConnection' => [
+            '2026_05_18_230606_create_authenticatable_table.php',
+            '2026_05_18_230616_create_attached_data_table.php',
+            '2026_07_23_000004_add_endpoint_discovery_to_attachable_data.php',
+            '2026_07_23_000006_add_application_endpoint_schema_attachable.php',
+        ],
+        'RestrictionsConnection' => [
+            '2026_05_18_230643_create_shards_table.php',
+            '2026_11_02_184815_add_public_route_prefix_to_shards.php',
+        ],
+    ] as $connection => $files) {
+        DB::usingConnection($connection, function () use ($connection, $files): void {
+            foreach ($files as $file) {
+                (require database_path('migrations/'.$connection.'/'.$file))->up();
+            }
+        });
+    }
+});
+
+function endpointPublicationServer(): Server
+{
+    $server = Server::factory()->create([
+        'ShardPublicKey' => 'test profile key',
+        'bApplicationProgrammingInterface' => true,
+        'bIsActive' => true,
+    ]);
+    config([
+        'infrastructure.auth_identity_uuid' => $server->getKey(),
+        'infrastructure.auth_shard_identifier' => $server->ShardIdentifier,
+    ]);
+
+    return $server;
+}
+
+test('Storage discovery and reads use the pinned Server Application and Portal Account only', function (): void {
+    $auth = endpointPublicationServer();
+    $auth->forceFill(['PublicRoutePrefix' => 'auth'])->save();
+    $storageId = (string) Str::uuid();
+    $shardId = 'infra.storage-api';
+    $catalogKey = tempnam(sys_get_temp_dir(), 'storage-catalog-fixture');
+    $profileKey = tempnam(sys_get_temp_dir(), 'storage-profile-fixture');
+    $publicationFile = tempnam(sys_get_temp_dir(), 'storage-schema-fixture');
+    file_put_contents($catalogKey, str_repeat('a', 43));
+    config([
+        'infrastructure.storage_catalog_application_uuid' => $storageId,
+        'infrastructure.storage_catalog_shard' => $shardId,
+        'infrastructure.storage_catalog_origin' => 'https://storage.example.test',
+        'infrastructure.storage_catalog_token_file' => $catalogKey,
+    ]);
+    try {
+        $endpoint = app(EndpointSchemaPublication::class);
+        $endpoint->publish(app('router'));
+        $contracts = [];
+        foreach (EndpointSchemaManifest::storageCatalogContracts() as $operation => $contract) {
+            $contract['path'] = '/api/auth'.substr($contract['path'], 4);
+            $contracts[] = ['operation' => $operation] + $contract;
+        }
+        $schema = ['version' => 1, 'sections' => [['id' => 'storage', 'label' => 'Storage', 'operations' => [
+            ['operation' => 'storage.status.read', 'label' => 'Status', 'kind' => 'action'],
+            ['operation' => 'storage.definitions.lookup', 'label' => 'Lookup', 'kind' => 'action'],
+        ]]]];
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        file_put_contents($profileKey, openssl_pkey_get_details($key)['key']);
+        file_put_contents($publicationFile, json_encode(['operations' => $contracts, 'dashboard' => $schema], JSON_THROW_ON_ERROR));
+        $publish = ['schema-file' => $publicationFile, '--dev-profile-key' => $profileKey];
+        $this->artisan('nova:publish-storage-dashboard', $publish)->assertFailed();
+        expect(Server::query()->find($storageId))->toBeNull();
+        config(['infrastructure.dev_sandbox' => 'development']);
+        $this->artisan('nova:publish-storage-dashboard', $publish)->assertSuccessful();
+        $this->artisan('nova:publish-storage-dashboard', $publish)->assertSuccessful();
+        $storage = Server::query()->findOrFail($storageId);
+        expect($storage->ShardIdentifier)->toBe($shardId)
+            ->and(AttachedData::query()->where('AttachedOnIdentifier', $storageId)->count())->toBe(1);
+
+        $bearer = $this->mock(BearerTokenService::class);
+        $bearer->shouldReceive('resolvePayloadFromBearer')->with(null)->andThrow(new RuntimeException('Missing bearer.'));
+        $bearer->shouldReceive('resolvePayloadFromBearer')->with('ordinary')->andReturn(['Roles' => ['com.epicnova.roles.admin']]);
+        $bearer->shouldReceive('resolvePayloadFromBearer')->with('portal')->andReturn(['token_use' => 'portal_account']);
+        $status = ['schema_version' => 1, 'data' => ['status' => 'ready', 'service' => 'nova-storage']];
+        $item = ['application_id' => $storage->getKey(), 'item_id' => 'gear.fixture'];
+        $definition = ['schema_version' => 1, 'data' => $item + ['reference' => 'cdn:Public/gear.json',
+            'version' => '1.0.0', 'sha256' => str_repeat('a', 64)]];
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://storage.example.test/health' => Http::response($status, headers: ['Content-Type' => 'application/json']),
+            'https://storage.example.test/storage/v1/catalog/item-definition' => function ($request) use ($item, $definition) {
+                expect($request->hasHeader('X-Storage-Catalog-Read', str_repeat('a', 43)))->toBeTrue()
+                    ->and($request->hasHeader('Authorization'))->toBeFalse()
+                    ->and($request->data())->toBe($item);
+
+                return Http::response($definition, headers: ['Content-Type' => 'application/json']);
+            },
+        ]);
+
+        $discovery = '/api/v1/discovery/endpoints?dashboard=storage';
+        $this->getJson($discovery)->assertUnauthorized();
+        $this->withToken('ordinary')->getJson($discovery)->assertForbidden();
+        $this->getJson('/api/v1/storage/status')->assertForbidden();
+        $this->withToken('portal')->getJson($discovery)->assertOk()->assertJsonCount(2, 'operations')
+            ->assertJsonPath('data.sections.0.operations.0.operation', 'storage.status.read');
+        $header = 'X-Epic-Nova-Auth-Operation';
+        $this->withHeader($header, 'storage.status.read')->getJson('/api/v1/storage/status')
+            ->assertOk()->assertExactJson($status)->assertHeader($header, 'storage.status.read');
+        $query = http_build_query($item);
+        $this->withHeader($header, 'storage.definitions.lookup')->getJson('/api/v1/storage/item-definition?'.$query)
+            ->assertOk()->assertExactJson($definition)->assertHeader($header, 'storage.definitions.lookup');
+        $this->getJson('/api/v1/storage/item-definition?'.$query.'&account_id='.$storage->getKey())->assertUnprocessable();
+        $storage->forceFill(['bIsActive' => false])->save();
+        $this->flushHeaders()->withToken('portal')->getJson($discovery)->assertNotFound();
+    } finally {
+        unlink($catalogKey);
+        unlink($profileKey);
+        unlink($publicationFile);
+    }
+});
+
+test('migration and repeated bootstrap seed foundations without changing prior grants or inventing an Auth server', function (): void {
+    DB::usingConnection('RestrictionsConnection', function (): void {
+        foreach ([
+            '2026_05_18_230642_create_roles_table.php',
+            '2026_05_18_230644_create_scopes_table.php',
+            '2026_05_18_230645_create_permissions_table.php',
+            '2026_05_18_230653_create_authenticatable_role_references_table.php',
+        ] as $migration) {
+            (require database_path('migrations/RestrictionsConnection/'.$migration))->up();
+        }
+    });
+    Permission::query()->create([
+        'PermissionIdentifier' => 'AttachableData.Manage', 'PermissionDescription' => 'Operator definition', 'bIsActive' => false,
+    ]);
+    $migration = require database_path('migrations/RestrictionsConnection/2026_11_29_000001_seed_auth_definitions.php');
+    $migration->up();
+    expect(Role::query()->find(NetworkApplicationOwnership::ROLE))->not->toBeNull()
+        ->and(Permission::query()->find('com.epicnova.permissions.environments.development'))->not->toBeNull()
+        ->and(Scope::query()->count())->toBe(0)
+        ->and(AttachedData::query()->count())->toBe(0);
+
+    $configured = endpointPublicationServer();
+    $configured->forceFill(['PublicRoutePrefix' => 'auth'])->save();
+    $another = Server::factory()->create(['ShardPublicKey' => 'operator profile key', 'bApplicationProgrammingInterface' => true]);
+    Scope::query()->create(['ScopeIdentifier' => 'mesh.registry.read', 'ScopeShard' => $another->ShardIdentifier,
+        'ScopeDescription' => 'Operator scope', 'bIsActive' => false]);
+
+    $this->artisan('db:seed', ['--force' => true])->assertSuccessful();
+    $this->artisan('db:seed', ['--force' => true])->assertSuccessful();
+    $entry = AttachedData::query()->sole();
+    $publication = json_decode($entry->AttachedData, true, flags: JSON_THROW_ON_ERROR);
+    expect($entry->AttachedOnIdentifier)->toBe($configured->getKey())
+        ->and($publication['operations'])->toBe(EndpointSchemaManifest::contracts())
+        ->and($publication['dashboard']['sections'][0]['id'])->toBe('accounts')
+        ->and(Permission::query()->findOrFail('AttachableData.Manage')->PermissionDescription)->toBe('Operator definition')
+        ->and(Permission::query()->findOrFail('AttachableData.Manage')->bIsActive)->toBeFalse()
+        ->and(Scope::query()->findOrFail('mesh.registry.read')->ScopeShard)->toBe($another->ShardIdentifier)
+        ->and(Scope::query()->findOrFail('mesh.registry.read')->bIsActive)->toBeFalse()
+        ->and(Scope::query()->findOrFail('portal.network.read')->ScopeShard)->toBe($configured->ShardIdentifier)
+        ->and(DB::connection('RestrictionsConnection')->table('AuthenticatableRoleReferences')->count())->toBe(0);
+});
+
+test('publishes external endpoint contracts on the configured Server Application only', function () {
+    $server = endpointPublicationServer();
+    $path = '/api/v1/discovery/endpoints';
+    $this->getJson($path)->assertOk()->assertJsonPath('pagination.total', 4);
+    $command = 'nova:publish-api-schema';
+    $this->artisan($command)->assertSuccessful();
+    $this->artisan($command)->assertSuccessful();
+    $record = AttachedData::query()->sole();
+    $publication = json_decode($record->AttachedData, true, flags: JSON_THROW_ON_ERROR);
+
+    expect($record->AttachedDataType)->toBe(AttachableData::APPLICATION_ENDPOINT_SCHEMA)
+        ->and($record->AttachedOn)->toBe('Server')
+        ->and($record->AttachedOnIdentifier)->toBe($server->getKey())
+        ->and($publication['application_id'])->toBe($server->getKey())
+        ->and($publication['shard_id'])->toBe($server->ShardIdentifier)
+        ->and($publication['operations'])->toBe(EndpointSchemaManifest::contracts())
+        ->and($server->attachedData()->count())->toBe(0);
+
+    $this->getJson($path.'/shards.lookup')->assertOk()
+        ->assertJsonPath('data.required.0.name', 'shard_identifier')
+        ->assertJsonMissingPath('data.public');
+    $this->getJson($path.'/network-admin.applications.list')->assertNotFound();
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('catalog-user')->andReturn(['jti' => 'catalog-fixture']);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('invalid')->andThrow(new RuntimeException('Invalid credential.'));
+    $this->withToken('catalog-user')->getJson($path.'/network-admin.applications.list')->assertOk()
+        ->assertHeader('Vary', 'Authorization')
+        ->assertJsonPath('data.authentication', 'required')
+        ->assertJsonPath('data.path', '/api/v1/network-admin/applications')
+        ->assertJsonMissingPath('data.application_id');
+    $this->getJson($path.'/shards.delete')->assertOk()->assertJsonPath('data.method', 'DELETE');
+    $this->getJson($path.'/authentication.impersonate')->assertNotFound();
+    $this->withToken('invalid')->getJson($path)->assertUnauthorized();
+});
+
+test('the legacy capability surface projects only the registered and visible Server Application publication', function (): void {
+    $server = endpointPublicationServer();
+    $server->forceFill(['PublicRoutePrefix' => 'auth'])->save();
+    $this->getJson('/api/v1')->assertOk()->assertJsonPath('features', []);
+    $this->getJson('/api/v1/shards')->assertOk()->assertJsonPath('capabilities', []);
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $this->getJson('/api/v1')->assertOk()
+        ->assertJsonFragment(['features' => ['authentication', 'authentication-providers', 'authorisation', 'native-login', 'server-login', 'shards']]);
+    foreach (['device-authorization', 'device-token'] as $step) {
+        $this->getJson('/api/v1/discovery/endpoints/native-login.'.$step)->assertOk()
+            ->assertJsonPath('data.method', 'POST')->assertJsonPath('data.path', '/api/auth/v1/native-login/'.$step);
+    }
+    $this->getJson('/api/v1/discovery/endpoints/native-login.decision')->assertNotFound();
+    $this->getJson('/api/v1/shards')->assertOk()
+        ->assertJsonPath('capabilities.list.path', '/api/auth/v1/shards/list')
+        ->assertJsonMissingPath('capabilities.delete');
+
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('catalog-user')->andReturn(['jti' => 'catalog-fixture']);
+    $this->withToken('catalog-user')->getJson('/api/v1/shards')->assertOk()
+        ->assertJsonPath('capabilities.delete.operation', 'shards.delete');
+
+    $server->forceFill(['bIsActive' => false])->save();
+    $this->withoutToken()->getJson('/api/v1/shards')->assertOk()->assertJsonPath('capabilities', []);
+});
+
+test('preserves the published row when the configured Application and Shard disagree', function () {
+    $server = endpointPublicationServer();
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $unrelated = Server::factory()->create([
+        'ShardPublicKey' => 'other test profile key',
+        'bApplicationProgrammingInterface' => true,
+    ]);
+    config(['infrastructure.auth_identity_uuid' => $unrelated->getKey()]);
+    $this->artisan('nova:publish-api-schema')->assertFailed();
+    expect(AttachedData::query()->sole()->AttachedOnIdentifier)->toBe($server->getKey());
+    $this->getJson('/api/v1/discovery/endpoints')->assertOk()->assertJsonPath('pagination.total', 4);
+});
+
+test('declines altered publication bindings and blocks generic edits to the attached schema', function () {
+    $server = endpointPublicationServer();
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $attachment = AttachedData::query()->sole();
+    $payload = json_decode($attachment->AttachedData, true, flags: JSON_THROW_ON_ERROR);
+    $payload['operations']['shards.lookup']['path'] = '/api/v1/internal/other';
+    $attachment->update(['AttachedData' => json_encode($payload, JSON_THROW_ON_ERROR)]);
+    $catalog = '/api/v1/discovery/endpoints';
+    $this->getJson($catalog.'/shards.lookup')->assertNotFound();
+    $this->getJson($catalog.'/shards.list')->assertOk();
+
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('attachment-manager')->andReturn([
+        'Roles' => ['TrustedApplicationsOnly'], 'Permissions' => ['AttachableData.Manage'],
+    ]);
+    $this->withToken('attachment-manager')->getJson('/api/v1/attachable-data/lookup?AttachableDataName='.AttachableData::APPLICATION_ENDPOINT_SCHEMA)
+        ->assertNotFound();
+    $this->deleteJson('/api/v1/attachable-data/detach', [
+        'AttachedOn' => 'Server', 'AttachedOnIdentifier' => $server->getKey(), 'AttachedDataType' => AttachableData::APPLICATION_ENDPOINT_SCHEMA,
+    ])->assertNotFound();
+    expect($attachment->fresh())->not->toBeNull();
+
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $this->withoutToken()->getJson($catalog.'/shards.lookup')->assertOk();
+});
+
+test('exports only the aliases authorized by the configured Shard and authenticates protected route discovery', function () {
+    $server = endpointPublicationServer();
+    $server->forceFill(['PublicRoutePrefix' => 'auth'])->save();
+    $path = '/api/v1/discovery/endpoints';
+    $this->getJson($path)->assertOk()->assertJsonPath('pagination.total', 0);
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+
+    $this->getJson($path.'/shards.list')->assertOk()->assertJsonPath('data.path', '/api/auth/v1/shards/list');
+    $this->getJson($path.'/network-admin.applications.list')->assertNotFound();
+    $this->getJson($path.'/unknown.internal')->assertNotFound();
+    $this->getJson($path)->assertOk()->assertJsonMissingPath('dashboard');
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('catalog-user')->andReturn(['jti' => 'catalog-fixture']);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('catalog-admin')->andReturn([
+        'jti' => 'admin-fixture', 'Roles' => ['com.epicnova.roles.admin'],
+    ]);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('attachment-admin')->andReturn([
+        'jti' => 'attachment-admin-fixture', 'Roles' => ['com.epicnova.roles.admin', 'TrustedApplicationsOnly'], 'Permissions' => ['AttachableData.Manage'],
+    ]);
+    $managed = $this->withToken('catalog-admin')->getJson($path.'?per_page=1')->assertOk()
+        ->assertJsonCount(10, 'dashboard.sections')
+        ->assertJsonPath('dashboard.sections.0.operations.0.operation', 'accounts.list')
+        ->assertJsonPath('dashboard.sections.0.operations.0.kind', 'list')->json('dashboard.sections');
+    $sections = collect($managed)->keyBy('id');
+    $accounts = collect($sections['accounts']['operations'])->keyBy('operation');
+    expect($accounts['bans.create']['bindings'])->toBe(['authenticatable_identifier' => 'Identifier'])
+        ->and($accounts['bans.create']['fields'][1]['options'][1]['value'])->toBe('Temporary')
+        ->and(collect($sections['roles']['operations'])->pluck('operation')->all())->toContain('authorisation.roles.update')
+        ->and(collect($sections['shards']['operations'])->pluck('operation')->all())->toContain('shards.delete')
+        ->and(collect($sections['attachable-data']['operations'])->pluck('operation')->all())->not->toContain('attachable-data.types.create');
+    $this->withToken('attachment-admin')->getJson($path.'?per_page=1')->assertOk()
+        ->assertJsonFragment(['operation' => 'attachable-data.types.create']);
+    $this->withToken('catalog-user')->getJson($path.'/network-admin.applications.list')->assertOk()
+        ->assertJsonPath('data.path', '/api/auth/v1/network-admin/applications')
+        ->assertJsonPath('data.authentication', 'required');
+    $this->getJson($path)->assertOk()->assertJsonMissingPath('dashboard');
+
+    $record = AttachedData::query()->sole();
+    $data = json_decode($record->AttachedData, true, flags: JSON_THROW_ON_ERROR);
+    expect($data['route_prefix'])->toBe('auth')
+        ->and($data['operations']['shards.list']['path'])->toBe('/api/v1/shards/list');
+    $data['route_prefix'] = 'foreign';
+    $record->update(['AttachedData' => json_encode($data, JSON_THROW_ON_ERROR)]);
+    $this->getJson($path)->assertOk()->assertJsonPath('pagination.total', 0);
+
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $this->withoutToken()->getJson($path.'/shards.list')->assertOk();
+    $server->forceFill(['PublicRoutePrefix' => 'invalid/name'])->save();
+    $this->artisan('nova:publish-api-schema')->assertFailed();
+    $this->getJson($path)->assertOk()->assertJsonPath('pagination.total', 0);
+    $this->getJson('/api/auth/v1/server-login/profile/infra.auth-api')->assertNotFound();
+});
+
+test('CDN dashboard discovery requires an exact separately registered CDN Application publication', function (): void {
+    $authServer = endpointPublicationServer();
+    $authServer->forceFill(['PublicRoutePrefix' => 'auth'])->save();
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $path = '/api/v1/discovery/endpoints?dashboard=cdn';
+    $this->getJson($path)->assertNotFound();
+    $cdn = Server::factory()->create([
+        'ShardPublicKey' => 'cdn test profile key', 'bApplicationProgrammingInterface' => true,
+        'bIsActive' => true, 'PublicRoutePrefix' => 'cdn',
+    ]);
+    $schema = [
+        'operations' => [[
+            'operation' => 'cdn.assets.list', 'method' => 'GET', 'path' => '/api/cdn/v1/assets',
+            'description' => 'List the visible published assets.', 'authentication' => 'none',
+            'required' => [], 'optional' => [], 'returns' => ['type' => 'object', 'content_type' => 'application/json'],
+        ]],
+        'dashboard' => ['version' => 1, 'sections' => [[
+            'id' => 'assets', 'label' => 'Assets',
+            'operations' => [['operation' => 'cdn.assets.list', 'label' => 'List assets', 'resultPath' => 'data']],
+        ]]],
+    ];
+    app(EndpointSchemaPublication::class)->publishCdnDashboard($schema);
+    expect(AttachedData::query()->where('AttachedOnIdentifier', $cdn->getKey())->exists())->toBeTrue();
+    $this->getJson($path)->assertOk()
+        ->assertJsonPath('data.sections.0.id', 'assets')
+        ->assertJsonPath('operations.0.path', '/api/cdn/v1/assets');
+    $cdn->forceFill(['bIsActive' => false])->save();
+    $this->getJson($path)->assertNotFound();
+});
+
+test('the CDN seeder verifies and retains only the dedicated development public binding', function (): void {
+    $auth = endpointPublicationServer();
+    $identifier = (string) Str::uuid();
+    $arguments = ['shard' => 'infra.cdn', 'application-uuid' => $identifier];
+    $temporary = tempnam(sys_get_temp_dir(), 'cdn-pub-');
+    $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+    $profile = openssl_pkey_get_details($key)['key'];
+    file_put_contents($temporary, $profile);
+    try {
+        $arguments['public-key-file'] = $temporary;
+        $this->artisan('infra:seed-cdn', $arguments)->assertFailed();
+        config(['infrastructure.dev_sandbox' => 'development']);
+        $this->artisan('infra:seed-cdn', [...$arguments, 'application-uuid' => $auth->getKey()])->assertExitCode(2);
+        $this->artisan('infra:seed-cdn', $arguments)->assertSuccessful();
+        $this->artisan('infra:seed-cdn', $arguments)->assertSuccessful();
+        $this->artisan('infra:seed-cdn', [...$arguments, 'application-uuid' => (string) Str::uuid()])->assertFailed();
+        $cdn = Server::query()->findOrFail($identifier);
+        expect($cdn->publicRoutePrefix())->toBe('cdn')
+            ->and($cdn->ShardPublicKey)->toBe(trim($profile))
+            ->and($cdn->InfrastructureBootstrap)->toBe(['service' => 'cdn'])
+            ->and($cdn->bEnableParentShardInheritance)->toBeFalse();
+    } finally {
+        unlink($temporary);
+    }
+});
+
+test('binds forwarded operations to Laravel actions and keeps the endpoint authorization in force', function () {
+    $server = endpointPublicationServer();
+    $server->forceFill(['PublicRoutePrefix' => 'auth'])->save();
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $header = 'X-Epic-Nova-Auth-Operation';
+    $this->getJson('/api/v1/discovery/endpoints?page=2&per_page=1')
+        ->assertOk()->assertJsonPath('route_binding', 1);
+
+    $this->withHeader($header, 'shards.show')->getJson('/api/v1/shards/list')->assertNotFound();
+    $this->withHeader($header, 'shards.list')->postJson('/api/v1/shards')->assertNotFound();
+    $this->getJson('/api/v1/shards/list')->assertOk()->assertHeader($header, 'shards.list');
+    $this->withHeader($header, 'shards.delete')->deleteJson('/api/v1/shards/'.$server->ShardIdentifier)
+        ->assertUnauthorized();
+
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('catalog-user')->andReturn(['jti' => 'catalog-fixture']);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('workload', $server->ShardIdentifier)->andReturn([
+        'token_use' => 'workload', 'application_id' => $server->ShardIdentifier, 'sub' => ['authenticatable_id:'.$server->getKey()],
+    ]);
+    $this->withToken('catalog-user')->deleteJson('/api/v1/shards/'.$server->ShardIdentifier)
+        ->assertForbidden();
+    expect(Server::query()->find($server->getKey()))->not->toBeNull();
+
+    $this->withHeader($header, 'authentication.challenges.start')->postJson('/api/v1/authentication/challenges')
+        ->assertForbidden();
+    $this->withHeader($header, 'server-login.profile')->withToken('workload')
+        ->getJson('/api/v1/server-login/profile/'.$server->ShardIdentifier)->assertOk()
+        ->assertHeader($header, 'server-login.profile')->assertJsonPath('route_prefix', 'auth');
+});

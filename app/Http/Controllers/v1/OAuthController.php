@@ -113,7 +113,7 @@ class OAuthController extends Controller
         try {
             $payload = $this->verifyAndDecodeToken($validated['token']);
             $issuedToken = IssuedToken::query()->find($payload['jti'] ?? null);
-            $active = $issuedToken && $issuedToken->TokenState === 'Active' && ! $issuedToken->TokenExpiry->isPast();
+            $active = $issuedToken && ! $issuedToken->isWorkload() && $issuedToken->TokenState === 'Active' && ! $issuedToken->TokenExpiry->isPast();
 
             if (! $active) {
                 return response()->json(['active' => false]);

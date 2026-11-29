@@ -9,6 +9,12 @@ use Illuminate\Database\Eloquent\Model;
 
 class IssuedToken extends Model
 {
+    public const string WORKLOAD_TYPE = 'Workload';
+
+    public const string WORKLOAD_USE = 'workload';
+
+    public const string WORKLOAD_JWT_TYPE = 'workload+jwt';
+
     /** @use HasFactory<IssuedTokenFactory> */
     use HasFactory;
 
@@ -27,6 +33,11 @@ class IssuedToken extends Model
     public $timestamps = false;
 
     protected $guarded = [];
+
+    public function isWorkload(): bool
+    {
+        return $this->TokenType === self::WORKLOAD_TYPE;
+    }
 
     protected function casts(): array
     {

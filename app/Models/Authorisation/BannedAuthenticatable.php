@@ -37,6 +37,18 @@ class BannedAuthenticatable extends Model
         ];
     }
 
+    public static function blocksGlobalAccess(string $identifier): bool
+    {
+        return static::query()
+            ->where('BannedAuthenticatable', $identifier)
+            ->whereIn('BanStatus', ['Active', 'Appealed'])
+            ->where('BanType', '!=', 'Shadow')
+            ->where('BannedAt', '<=', now())
+            ->where(fn ($query) => $query->whereNull('BanExpires')->orWhere('BanExpires', '>', now()))
+            ->doesntHave('bannedIn')
+            ->exists();
+    }
+
     public function bannedIn(): HasMany
     {
         return $this->hasMany(BannedAuthenticatableBannedIn::class, 'BanIdentifier', 'BanIdentifier');

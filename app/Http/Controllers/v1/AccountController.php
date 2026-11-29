@@ -6,14 +6,20 @@ use App\Http\Controllers\CapabilityDiscoveryController;
 use App\Http\Controllers\Controller;
 use App\Models\Authentication\Account;
 use App\Models\Authentication\AccountNote;
+use App\Models\Authentication\AttachmentTarget;
+use App\Services\AttachmentAccess;
 use App\Traits\LoginTokenTrait;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class AccountController extends Controller
 {
     use LoginTokenTrait;
+
+    public function __construct(private AttachmentAccess $attachments) {}
 
     /**
      * Matches: GET /api/v1/account
@@ -21,7 +27,7 @@ class AccountController extends Controller
      */
     public function index(): JsonResponse
     {
-        $myCapabilities = CapabilityDiscoveryController::getCapabilitiesForFeature('v1', 'account');
+        $myCapabilities = CapabilityDiscoveryController::getCapabilitiesForFeature('v1', 'accounts');
 
         return response()->json([
             'feature' => 'account',
@@ -44,7 +50,7 @@ class AccountController extends Controller
         }
 
         $account = Account::query()
-            ->with(['profile', 'notes', 'attachedData', 'authenticationProviders'])
+            ->with('profile')
             ->where('AccountIdentifier', $accountIdentifier)
             ->first();
 
@@ -57,6 +63,7 @@ class AccountController extends Controller
         return response()->json([
             'status' => 'success',
             'account' => [
+                'Identifier' => $account->getKey(),
                 'identifier' => $account->AccountIdentifier,
                 'profile_identifier' => $account->profile?->ProfileIdentifier,
             ],
@@ -66,10 +73,38 @@ class AccountController extends Controller
     /**
      * Matches: GET /api/v1/account/{id}
      */
-    public function show(string $id): JsonResponse
+    public function list(Request $request): JsonResponse
     {
+        $pagination = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1', 'max:1000'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:50'],
+        ]);
+        $accounts = Account::query()->whereHas('authenticatable', fn (Builder $query) => $query->where('AuthenticatableType', 'Account'))
+            ->with('profile')->orderBy('AccountIdentifier')
+            ->paginate($pagination['per_page'] ?? 20, ['*'], 'page', $pagination['page'] ?? 1);
+
+        return response()->json([
+            'data' => $accounts->getCollection()->map(fn (Account $account): array => [
+                'Identifier' => $account->getKey(),
+                'identifier' => $account->getKey(),
+                'profile_identifier' => $account->profile?->getKey(),
+                'profile_name' => $account->profile?->ProfileName,
+                'closed_at' => $account->ClosedAt?->toISOString(),
+            ]),
+            'pagination' => ['page' => $accounts->currentPage(), 'per_page' => $accounts->perPage(), 'total' => $accounts->total()],
+        ], 200, ['Cache-Control' => 'no-store']);
+    }
+
+    public function show(Request $request, string $id): JsonResponse
+    {
+        $caller = $this->attachments->caller($request);
+        $filter = function ($rows) use ($caller): void {
+            $query = $rows->getQuery();
+            $this->attachments->restrictTarget($query, AttachmentTarget::Account, $caller)
+                ->whereHas('attachableData', fn (Builder $definition) => $this->attachments->allowExecute($this->attachments->restrictDefinitions($definition, $caller)));
+        };
         $account = Account::query()
-            ->with(['profile', 'notes', 'attachedData', 'authenticationProviders', 'temporarilyAttachedData'])
+            ->with(['profile', 'notes', 'authenticationProviders', 'attachedData' => $filter])
             ->where('AccountIdentifier', $id)
             ->first();
 
@@ -79,9 +114,11 @@ class AccountController extends Controller
             ], 404);
         }
 
+        $account->setRelation('temporarilyAttachedData', collect());
+
         return response()->json([
             'status' => 'success',
-            'account' => $account,
+            'account' => ['Identifier' => $account->getKey()] + $account->toArray(),
         ]);
     }
 
@@ -206,14 +243,14 @@ class AccountController extends Controller
     public function createNote(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'account_identifier' => 'required|string',
-            'note' => 'required|string',
+            'account_identifier' => ['required', 'uuid', Rule::exists(Account::class, 'AccountIdentifier')->whereNull('DeletedAt')],
+            'note' => ['required', 'string', 'max:16384'],
         ]);
 
         $note = AccountNote::query()->create([
-            'AccountNoteIdentifier' => Str::uuid(),
+            'AccountNoteIdentifier' => (string) Str::ulid(),
             'AccountIdentifier' => $validated['account_identifier'],
-            'AccountNote' => $validated['note'],
+            'Note' => $validated['note'],
         ]);
 
         return response()->json([
@@ -240,10 +277,10 @@ class AccountController extends Controller
         }
 
         $validated = $request->validate([
-            'note' => 'required|string',
+            'note' => ['required', 'string', 'max:16384'],
         ]);
 
-        $note->update(['AccountNote' => $validated['note']]);
+        $note->update(['Note' => $validated['note']]);
 
         return response()->json([
             'status' => 'updated',

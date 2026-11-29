@@ -6,12 +6,18 @@ use App\Http\Controllers\CapabilityDiscoveryController;
 use App\Http\Controllers\Controller;
 use App\Models\Authentication\ApprovalEntity;
 use App\Models\Authentication\ApprovalEntityData;
+use App\Models\Authentication\Authenticatable;
+use Closure;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class ApprovalEntityController extends Controller
 {
+    public const array REQUEST_TYPES = ['GET', 'POST', 'PUT', 'NewBrowserWindow'];
+
     /**
      * Matches: GET /api/v1/approval-entities
      */
@@ -21,7 +27,7 @@ class ApprovalEntityController extends Controller
 
         $entities = ApprovalEntity::query()
             ->with(['parameters'])
-            ->orderBy('ApprovalEntityName')
+            ->orderBy('ApprovalEntityIdentifier')
             ->get();
 
         return response()->json([
@@ -55,7 +61,8 @@ class ApprovalEntityController extends Controller
             'status' => 'success',
             'entity' => [
                 'identifier' => $entity->ApprovalEntityIdentifier,
-                'name' => $entity->ApprovalEntityName,
+                'api_url' => $entity->ApprovalEntityAPIURL,
+                'request_type' => $entity->RequestType,
             ],
         ]);
     }
@@ -67,7 +74,7 @@ class ApprovalEntityController extends Controller
     {
         $entities = ApprovalEntity::query()
             ->with(['parameters'])
-            ->orderBy('ApprovalEntityName')
+            ->orderBy('ApprovalEntityIdentifier')
             ->get();
 
         return response()->json([
@@ -82,7 +89,7 @@ class ApprovalEntityController extends Controller
     public function show(string $id): JsonResponse
     {
         $entity = ApprovalEntity::query()
-            ->with(['parameters', 'approvalEntityData'])
+            ->with('parameters')
             ->where('ApprovalEntityIdentifier', $id)
             ->first();
 
@@ -101,15 +108,12 @@ class ApprovalEntityController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'entity_name' => 'required|string|max:255',
-            'entity_description' => 'nullable|string',
-        ]);
+        $validated = $request->validate($this->definitionRules());
 
         $entity = ApprovalEntity::query()->create([
-            'ApprovalEntityIdentifier' => Str::uuid(),
-            'ApprovalEntityName' => $validated['entity_name'],
-            'ApprovalEntityDescription' => $validated['entity_description'] ?? null,
+            'ApprovalEntityIdentifier' => (string) Str::ulid(),
+            'ApprovalEntityAPIURL' => $validated['entity_api_url'],
+            'RequestType' => $validated['request_type'] ?? 'GET',
         ]);
 
         return response()->json([
@@ -129,16 +133,13 @@ class ApprovalEntityController extends Controller
             return response()->json(['error' => 'Approval entity not found'], 404);
         }
 
-        $validated = $request->validate([
-            'entity_name' => 'nullable|string|max:255',
-            'entity_description' => 'nullable|string',
-        ]);
+        $validated = $request->validate($this->definitionRules(forUpdate: true));
 
-        if (isset($validated['entity_name'])) {
-            $entity->ApprovalEntityName = $validated['entity_name'];
+        if (isset($validated['entity_api_url'])) {
+            $entity->ApprovalEntityAPIURL = $validated['entity_api_url'];
         }
-        if (isset($validated['entity_description'])) {
-            $entity->ApprovalEntityDescription = $validated['entity_description'];
+        if (isset($validated['request_type'])) {
+            $entity->RequestType = $validated['request_type'];
         }
 
         $entity->save();
@@ -194,17 +195,21 @@ class ApprovalEntityController extends Controller
     public function createData(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'authenticatable_identifier' => 'required|string',
-            'entity_identifier' => 'required|string',
-            'entity_data' => 'required|array',
+            'authenticatable_identifier' => ['required', 'uuid', Rule::exists(Authenticatable::class, 'AuthenticatableIdentifier')->whereNull('DeletedAt')],
+            'entity_identifier' => ['required', 'ulid', Rule::exists(ApprovalEntity::class, 'ApprovalEntityIdentifier')],
+            'entity_data' => ['required', 'array', 'max:128'],
         ]);
 
-        $entityData = ApprovalEntityData::query()->create([
-            'ApprovalEntityDataIdentifier' => Str::uuid(),
-            'AuthenticatableIdentifier' => $validated['authenticatable_identifier'],
-            'ApprovalEntityIdentifier' => $validated['entity_identifier'],
-            'EntityData' => json_encode($validated['entity_data']),
-        ]);
+        try {
+            $entityData = ApprovalEntityData::query()->create([
+                'ApprovalEntityDataIdentifier' => (string) Str::ulid(),
+                'AuthenticatableIdentifier' => $validated['authenticatable_identifier'],
+                'ApprovalEntityIdentifier' => $validated['entity_identifier'],
+                'AuthenticatableData' => $this->encodedData($validated['entity_data']),
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            return response()->json(['error' => 'Approval data already exists for this identity and entity.'], 409);
+        }
 
         return response()->json([
             'status' => 'created',
@@ -230,10 +235,10 @@ class ApprovalEntityController extends Controller
         }
 
         $validated = $request->validate([
-            'entity_data' => 'required|array',
+            'entity_data' => ['required', 'array', 'max:128'],
         ]);
 
-        $entityData->EntityData = json_encode($validated['entity_data']);
+        $entityData->AuthenticatableData = $this->encodedData($validated['entity_data']);
         $entityData->save();
 
         return response()->json([
@@ -262,5 +267,27 @@ class ApprovalEntityController extends Controller
         $entityData->delete();
 
         return response()->json(['status' => 'deleted']);
+    }
+
+    private function definitionRules(bool $forUpdate = false): array
+    {
+        return [
+            'entity_api_url' => [$forUpdate ? 'sometimes' : 'required', 'bail', 'string', 'max:255', 'url:https',
+                static function (string $attribute, mixed $value, Closure $fail): void {
+                    $parts = parse_url($value);
+                    if (! is_array($parts) || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+                        $fail('Use an HTTPS API URL without embedded credentials or a fragment.');
+                    }
+                }],
+            'request_type' => ['sometimes', Rule::in(self::REQUEST_TYPES)],
+        ];
+    }
+
+    private function encodedData(array $data): string
+    {
+        $encoded = json_encode($data, JSON_THROW_ON_ERROR);
+        abort_if(strlen($encoded) > 65_536, 422, 'Approval data is too large.');
+
+        return $encoded;
     }
 }

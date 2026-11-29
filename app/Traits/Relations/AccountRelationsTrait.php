@@ -5,10 +5,12 @@ namespace App\Traits\Relations;
 use App\Models\Authentication\AccountNote;
 use App\Models\Authentication\AttachedAuthenticationProvider;
 use App\Models\Authentication\AttachedData;
+use App\Models\Authentication\AttachmentTarget;
 use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\AuthenticationProvider;
 use App\Models\Authentication\Profile;
 use App\Models\Authentication\TemporarilyAttachedData;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -52,7 +54,7 @@ trait AccountRelationsTrait
             'AuthenticationProviderIdentifier',
             'AccountIdentifier',
             'AuthenticationProviderIdentifier'
-        )->withPivot(['bIsPrimary', 'ProviderData', 'ProviderState', 'CreatedAt']);
+        )->withPivot(['bIsPrimary', 'ProviderState', 'CreatedAt']);
     }
 
     /**
@@ -60,7 +62,8 @@ trait AccountRelationsTrait
      */
     public function attachedData(): MorphMany
     {
-        return $this->morphMany(AttachedData::class, 'attachedOn', 'AttachedOn', 'AttachedOnIdentifier');
+        return $this->morphMany(AttachedData::class, 'attachedOn', 'AttachedOn', 'AttachedOnIdentifier')
+            ->whereHas('attachableData', fn (Builder $definitions) => $definitions->forTarget(AttachmentTarget::Account));
     }
 
     /**
@@ -73,7 +76,7 @@ trait AccountRelationsTrait
             'attachedOn',
             'AttachedOn',
             'AttachedOnIdentifier'
-        );
+        )->whereHas('attachableData', fn (Builder $definitions) => $definitions->forTarget(AttachmentTarget::Account));
     }
 
     public function notes(): HasMany

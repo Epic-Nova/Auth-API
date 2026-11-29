@@ -29,7 +29,9 @@ class Authenticatable extends Model
 
     public const DELETED_AT = 'DeletedAt';
 
-    protected $guarded = [];
+    protected $guarded = ['ApplicationOwnerAccountIdentifier'];
+
+    protected $hidden = ['ApplicationOwnerAccountIdentifier'];
 
     protected function casts(): array
     {

@@ -4,484 +4,334 @@ namespace App\Http\Controllers\v1;
 
 use App\Http\Controllers\CapabilityDiscoveryController;
 use App\Http\Controllers\Controller;
+use App\Models\Authentication\Authenticatable;
 use App\Models\Authorisation\BannedAuthenticatable;
 use App\Models\Authorisation\BannedAuthenticatableAppeal;
 use App\Models\Authorisation\BannedAuthenticatableEvidence;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class BanController extends Controller
 {
-    /**
-     * Matches: GET /api/v1/bans
-     */
-    public function index(): JsonResponse
+    private const array BAN_TYPES = ['Permanent', 'Temporary', 'PermanentWithAppeal', 'TemporaryWithAppeal', 'Shadow'];
+
+    private const array APPEAL_STATES = ['Pending', 'Approved', 'Denied'];
+
+    public function index(Request $request): JsonResponse
     {
-        $myCapabilities = CapabilityDiscoveryController::getCapabilitiesForFeature('v1', 'bans');
-
-        $bans = BannedAuthenticatable::query()
-            ->with(['bannedIn', 'appeals', 'evidences'])
-            ->orderBy('BannedAt', 'desc')
-            ->get();
-
         return response()->json([
             'feature' => 'bans',
             'version' => 'v1',
-            'capabilities' => $myCapabilities,
-            'bans' => $bans,
+            'capabilities' => CapabilityDiscoveryController::getCapabilitiesForFeature('v1', 'bans'),
+            'bans' => $this->findBans($request),
         ]);
     }
 
-    /**
-     * Matches: GET /api/v1/bans/lookup
-     */
-    public function lookup(Request $request): JsonResponse
-    {
-        $banIdentifier = $request->query('ban_identifier');
-
-        if (! $banIdentifier) {
-            return response()->json(['error' => 'ban_identifier query parameter is required'], 422);
-        }
-
-        $ban = BannedAuthenticatable::query()
-            ->where('BanIdentifier', $banIdentifier)
-            ->first();
-
-        if (! $ban) {
-            return response()->json(['error' => 'Ban not found'], 404);
-        }
-
-        return response()->json([
-            'status' => 'success',
-            'ban' => [
-                'identifier' => $ban->BanIdentifier,
-                'authenticatable_identifier' => $ban->AuthenticatableIdentifier,
-            ],
-        ]);
-    }
-
-    /**
-     * Matches: GET /api/v1/bans/list
-     */
     public function list(Request $request): JsonResponse
     {
-        $bans = BannedAuthenticatable::query()
+        return response()->json(['status' => 'success', 'bans' => $this->findBans($request)]);
+    }
+
+    private function findBans(Request $request): Collection
+    {
+        $filter = $request->validate(['authenticatable_identifier' => ['sometimes', 'required', 'uuid']]);
+
+        return BannedAuthenticatable::query()
             ->with(['bannedIn', 'appeals', 'evidences'])
-            ->orderBy('BannedAt', 'desc')
+            ->when(isset($filter['authenticatable_identifier']), fn ($query) => $query
+                ->where('BannedAuthenticatable', $filter['authenticatable_identifier']))
+            ->orderByDesc('BannedAt')
             ->get();
+    }
+
+    public function lookup(Request $request): JsonResponse
+    {
+        $input = $request->validate(['ban_identifier' => ['required', 'uuid']]);
+        $ban = BannedAuthenticatable::query()->findOrFail($input['ban_identifier']);
 
         return response()->json([
             'status' => 'success',
-            'bans' => $bans,
+            'ban' => ['identifier' => $ban->getKey(), 'authenticatable_identifier' => $ban->BannedAuthenticatable],
         ]);
     }
 
-    /**
-     * Matches: GET /api/v1/bans/{id}
-     */
     public function show(string $id): JsonResponse
     {
-        $ban = BannedAuthenticatable::query()
-            ->with(['bannedIn', 'appeals', 'evidences'])
-            ->where('BanIdentifier', $id)
-            ->first();
+        $ban = BannedAuthenticatable::query()->with(['bannedIn', 'appeals', 'evidences'])->findOrFail($id);
 
-        if (! $ban) {
-            return response()->json(['error' => 'Ban not found'], 404);
-        }
-
-        return response()->json([
-            'status' => 'success',
-            'ban' => $ban,
-        ]);
+        return response()->json(['status' => 'success', 'ban' => $ban]);
     }
 
-    /**
-     * Matches: POST /api/v1/bans
-     */
     public function store(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'authenticatable_identifier' => 'required|string',
-            'ban_reason' => 'nullable|string',
-            'ban_expires' => 'nullable|date',
+        $input = $request->validate([
+            'authenticatable_identifier' => ['required', 'uuid'],
+            'ban_reason' => ['required', 'string', 'max:4000'],
+            'ban_type' => ['sometimes', 'required', Rule::in(self::BAN_TYPES)],
+            'ban_expires' => ['nullable', 'date', 'after:now'],
         ]);
-
+        $actor = $this->actor($request);
+        $subject = $input['authenticatable_identifier'];
+        if (! Authenticatable::query()->whereKey($subject)->exists()) {
+            throw ValidationException::withMessages(['authenticatable_identifier' => 'The selected identity does not exist.']);
+        }
+        $expires = isset($input['ban_expires']) ? Carbon::parse($input['ban_expires'])->utc() : null;
+        $type = $input['ban_type'] ?? ($expires === null ? 'Permanent' : 'Temporary');
+        $this->requireConsistentExpiry($type, $expires);
         $ban = BannedAuthenticatable::query()->create([
-            'BanIdentifier' => Str::uuid(),
-            'AuthenticatableIdentifier' => $validated['authenticatable_identifier'],
-            'BanReason' => $validated['ban_reason'] ?? null,
+            'BanIdentifier' => (string) Str::uuid(),
+            'BannedAuthenticatable' => $subject,
+            'BannedBy' => $actor,
+            'BanReason' => $input['ban_reason'],
+            'BanType' => $type,
+            'BanStatus' => 'Active',
             'BannedAt' => now(),
-            'BanExpires' => $validated['ban_expires'] ?? null,
+            'BanExpires' => $expires,
+            'UpdatedAt' => now(),
         ]);
 
-        return response()->json([
-            'status' => 'created',
-            'ban' => $ban,
-        ], 201);
+        return response()->json(['status' => 'created', 'ban' => $ban], 201);
     }
 
-    /**
-     * Matches: PUT /api/v1/bans/{id}
-     */
     public function update(Request $request, string $id): JsonResponse
     {
-        $ban = BannedAuthenticatable::query()->where('BanIdentifier', $id)->first();
-
-        if (! $ban) {
-            return response()->json(['error' => 'Ban not found'], 404);
-        }
-
-        $validated = $request->validate([
-            'ban_reason' => 'nullable|string',
-            'ban_expires' => 'nullable|date',
+        $input = $request->validate([
+            'ban_reason' => ['sometimes', 'required', 'string', 'max:4000'],
+            'ban_type' => ['sometimes', 'required', Rule::in(self::BAN_TYPES)],
+            'ban_status' => ['sometimes', 'required', Rule::in(['Active', 'Expired'])],
+            'ban_expires' => ['sometimes', 'nullable', 'date', 'after:now'],
         ]);
+        $ban = $this->transaction(function () use ($input, $id) {
+            $ban = BannedAuthenticatable::query()->lockForUpdate()->findOrFail($id);
+            $expires = $ban->BanExpires;
+            if (array_key_exists('ban_expires', $input)) {
+                $expires = $input['ban_expires'] === null ? null : Carbon::parse($input['ban_expires'])->utc();
+            }
+            $type = $input['ban_type'] ?? $ban->BanType;
+            $status = $input['ban_status'] ?? $ban->BanStatus;
+            $this->requireConsistentExpiry($type, $expires);
+            if (($input['ban_status'] ?? null) === 'Active' && $expires !== null && now()->greaterThanOrEqualTo($expires)) {
+                throw ValidationException::withMessages(['ban_expires' => 'Set a future expiration before reactivating this ban.']);
+            }
+            if ($status === 'Active' && $ban->appeals()->where('BanAppealStatus', 'Pending')->exists()) {
+                $status = 'Appealed';
+            }
+            $ban->fill([
+                'BanReason' => $input['ban_reason'] ?? $ban->BanReason,
+                'BanType' => $type,
+                'BanStatus' => $status,
+                'BanExpires' => $expires,
+                'UpdatedAt' => now(),
+            ])->save();
 
-        if (isset($validated['ban_reason'])) {
-            $ban->BanReason = $validated['ban_reason'];
-        }
-        if (isset($validated['ban_expires'])) {
-            $ban->BanExpires = $validated['ban_expires'];
-        }
+            return $ban;
+        });
 
-        $ban->UpdatedAt = now();
-        $ban->save();
-
-        return response()->json([
-            'status' => 'updated',
-            'ban' => $ban,
-        ]);
+        return response()->json(['status' => 'updated', 'ban' => $ban]);
     }
 
-    /**
-     * Matches: DELETE /api/v1/bans/{id}
-     */
     public function destroy(string $id): JsonResponse
     {
-        $ban = BannedAuthenticatable::query()->where('BanIdentifier', $id)->first();
-
-        if (! $ban) {
-            return response()->json(['error' => 'Ban not found'], 404);
-        }
-
-        $ban->delete();
+        BannedAuthenticatable::query()->findOrFail($id)->delete();
 
         return response()->json(['status' => 'deleted']);
     }
 
-    /**
-     * Matches: GET /api/v1/bans/index-appeals
-     */
     public function indexAppeals(Request $request): JsonResponse
     {
-        $banIdentifier = $request->query('ban_identifier');
-
-        if (! $banIdentifier) {
-            return response()->json(['error' => 'ban_identifier query parameter is required'], 422);
-        }
-
-        $appeals = BannedAuthenticatableAppeal::query()
-            ->where('BanIdentifier', $banIdentifier)
-            ->orderBy('CreatedAt', 'desc')
-            ->get();
-
-        return response()->json([
-            'status' => 'success',
-            'appeals' => $appeals,
-        ]);
+        return $this->listAppeal($request);
     }
 
-    /**
-     * Matches: GET /api/v1/bans/lookup-appeal
-     */
-    public function lookupAppeal(Request $request): JsonResponse
-    {
-        $appealIdentifier = $request->query('appeal_identifier');
-
-        if (! $appealIdentifier) {
-            return response()->json(['error' => 'appeal_identifier query parameter is required'], 422);
-        }
-
-        $appeal = BannedAuthenticatableAppeal::query()
-            ->where('AppealIdentifier', $appealIdentifier)
-            ->first();
-
-        if (! $appeal) {
-            return response()->json(['error' => 'Appeal not found'], 404);
-        }
-
-        return response()->json([
-            'status' => 'success',
-            'appeal' => [
-                'identifier' => $appeal->AppealIdentifier,
-                'ban_identifier' => $appeal->BanIdentifier,
-            ],
-        ]);
-    }
-
-    /**
-     * Matches: GET /api/v1/bans/list-appeal
-     */
     public function listAppeal(Request $request): JsonResponse
     {
-        $banIdentifier = $request->query('ban_identifier');
-
-        if (! $banIdentifier) {
-            return response()->json(['error' => 'ban_identifier query parameter is required'], 422);
-        }
-
+        $input = $request->validate(['ban_identifier' => ['required', 'uuid']]);
         $appeals = BannedAuthenticatableAppeal::query()
-            ->where('BanIdentifier', $banIdentifier)
-            ->get();
+            ->where('BanIdentifier', $input['ban_identifier'])->orderByDesc('CreatedAt')->get();
 
-        return response()->json([
-            'status' => 'success',
-            'appeals' => $appeals,
-        ]);
+        return response()->json(['status' => 'success', 'appeals' => $appeals]);
     }
 
-    /**
-     * Matches: POST /api/v1/bans/create-appeal
-     */
+    public function lookupAppeal(Request $request): JsonResponse
+    {
+        $input = $request->validate(['appeal_identifier' => ['required', 'ulid']]);
+        $appeal = BannedAuthenticatableAppeal::query()->findOrFail($input['appeal_identifier']);
+
+        return response()->json(['status' => 'success', 'appeal' => $appeal]);
+    }
+
     public function createAppeal(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'ban_identifier' => 'required|string',
-            'appeal_reason' => 'required|string',
+        $input = $request->validate([
+            'ban_identifier' => ['required', 'uuid'],
+            'appeal_reason' => ['required', 'string', 'max:4000'],
         ]);
+        $appeal = $this->transaction(function () use ($input) {
+            $ban = BannedAuthenticatable::query()->lockForUpdate()->findOrFail($input['ban_identifier']);
+            if (! in_array($ban->BanType, ['PermanentWithAppeal', 'TemporaryWithAppeal'], true)
+                || $ban->BanStatus !== 'Active' || $ban->BanExpires?->isPast()) {
+                throw ValidationException::withMessages(['ban_identifier' => 'This ban cannot accept a new appeal.']);
+            }
+            $appeal = $ban->appeals()->create([
+                'BannedAuthenticatableAppealIdentifier' => (string) Str::ulid(),
+                'Appeal' => $input['appeal_reason'],
+                'BanAppealStatus' => 'Pending',
+                'BanAppealDate' => now(),
+                'CreatedAt' => now(),
+            ]);
+            $ban->update(['BanStatus' => 'Appealed', 'UpdatedAt' => now()]);
 
-        $appeal = BannedAuthenticatableAppeal::query()->create([
-            'AppealIdentifier' => Str::uuid(),
-            'BanIdentifier' => $validated['ban_identifier'],
-            'AppealReason' => $validated['appeal_reason'],
-            'AppealStatus' => 'Pending',
-        ]);
+            return $appeal;
+        });
 
-        return response()->json([
-            'status' => 'created',
-            'appeal' => $appeal,
-        ], 201);
+        return response()->json(['status' => 'created', 'appeal' => $appeal], 201);
     }
 
-    /**
-     * Matches: PUT /api/v1/bans/update-appeal
-     */
     public function updateAppeal(Request $request): JsonResponse
     {
-        $appealIdentifier = $request->input('appeal_identifier');
-
-        if (! $appealIdentifier) {
-            return response()->json(['error' => 'appeal_identifier is required'], 422);
-        }
-
-        $appeal = BannedAuthenticatableAppeal::query()
-            ->where('AppealIdentifier', $appealIdentifier)
-            ->first();
-
-        if (! $appeal) {
-            return response()->json(['error' => 'Appeal not found'], 404);
-        }
-
-        $validated = $request->validate([
-            'appeal_reason' => 'nullable|string',
-            'appeal_status' => 'nullable|string',
+        $input = $request->validate([
+            'appeal_identifier' => ['required', 'ulid'],
+            'appeal_reason' => ['sometimes', 'required', 'string', 'max:4000'],
+            'appeal_status' => ['sometimes', 'required', Rule::in(self::APPEAL_STATES)],
+            'decision_reason' => ['sometimes', 'required', 'string', 'max:4000'],
         ]);
+        $actor = $this->actor($request);
+        $appeal = $this->transaction(function () use ($input, $actor) {
+            $id = $input['appeal_identifier'];
+            $banId = BannedAuthenticatableAppeal::query()->findOrFail($id)->BanIdentifier;
+            $ban = BannedAuthenticatable::query()->lockForUpdate()->findOrFail($banId);
+            $appeal = $ban->appeals()->lockForUpdate()->findOrFail($id);
+            if ($appeal->BanAppealStatus !== 'Pending') {
+                throw ValidationException::withMessages(['appeal_identifier' => 'This appeal already has a decision.']);
+            }
+            $status = $input['appeal_status'] ?? 'Pending';
+            $appeal->Appeal = $input['appeal_reason'] ?? $appeal->Appeal;
+            if ($status !== 'Pending') {
+                $appeal->fill([
+                    'BanAppealStatus' => $status,
+                    'BanAppealDecisionDate' => now(),
+                    'BanAppealDecisionMadeBy' => $actor,
+                    'BanAppealDecisionReason' => $input['decision_reason'] ?? null,
+                ]);
+                if ($ban->BanStatus === 'Appealed') {
+                    $ban->update([
+                        'BanStatus' => $status === 'Approved' || $ban->BanExpires?->isPast() ? 'Expired' : 'Active',
+                        'UpdatedAt' => now(),
+                    ]);
+                }
+            }
+            $appeal->save();
 
-        if (isset($validated['appeal_reason'])) {
-            $appeal->AppealReason = $validated['appeal_reason'];
-        }
-        if (isset($validated['appeal_status'])) {
-            $appeal->AppealStatus = $validated['appeal_status'];
-        }
+            return $appeal;
+        });
 
-        $appeal->save();
-
-        return response()->json([
-            'status' => 'updated',
-            'appeal' => $appeal,
-        ]);
+        return response()->json(['status' => 'updated', 'appeal' => $appeal]);
     }
 
-    /**
-     * Matches: DELETE /api/v1/bans/delete-appeal
-     */
     public function deleteAppeal(Request $request): JsonResponse
     {
-        $appealIdentifier = $request->input('appeal_identifier');
-
-        if (! $appealIdentifier) {
-            return response()->json(['error' => 'appeal_identifier is required'], 422);
-        }
-
-        $appeal = BannedAuthenticatableAppeal::query()
-            ->where('AppealIdentifier', $appealIdentifier)
-            ->first();
-
-        if (! $appeal) {
-            return response()->json(['error' => 'Appeal not found'], 404);
-        }
-
-        $appeal->delete();
+        $input = $request->validate(['appeal_identifier' => ['required', 'ulid']]);
+        $this->transaction(function () use ($input) {
+            $id = $input['appeal_identifier'];
+            $banId = BannedAuthenticatableAppeal::query()->findOrFail($id)->BanIdentifier;
+            $ban = BannedAuthenticatable::query()->lockForUpdate()->findOrFail($banId);
+            $appeal = $ban->appeals()->lockForUpdate()->findOrFail($id);
+            if ($ban->BanStatus === 'Appealed' && $appeal->BanAppealStatus === 'Pending') {
+                $ban->update(['BanStatus' => $ban->BanExpires?->isPast() ? 'Expired' : 'Active', 'UpdatedAt' => now()]);
+            }
+            $appeal->delete();
+        });
 
         return response()->json(['status' => 'deleted']);
     }
 
-    /**
-     * Matches: GET /api/v1/bans/index-evidences
-     */
     public function indexEvidences(Request $request): JsonResponse
     {
-        $banIdentifier = $request->query('ban_identifier');
-
-        if (! $banIdentifier) {
-            return response()->json(['error' => 'ban_identifier query parameter is required'], 422);
-        }
-
-        $evidences = BannedAuthenticatableEvidence::query()
-            ->where('BanIdentifier', $banIdentifier)
-            ->orderBy('CreatedAt', 'desc')
-            ->get();
-
-        return response()->json([
-            'status' => 'success',
-            'evidences' => $evidences,
-        ]);
+        return $this->listEvidence($request);
     }
 
-    /**
-     * Matches: GET /api/v1/bans/lookup-evidence
-     */
-    public function lookupEvidence(Request $request): JsonResponse
-    {
-        $evidenceIdentifier = $request->query('evidence_identifier');
-
-        if (! $evidenceIdentifier) {
-            return response()->json(['error' => 'evidence_identifier query parameter is required'], 422);
-        }
-
-        $evidence = BannedAuthenticatableEvidence::query()
-            ->where('EvidenceIdentifier', $evidenceIdentifier)
-            ->first();
-
-        if (! $evidence) {
-            return response()->json(['error' => 'Evidence not found'], 404);
-        }
-
-        return response()->json([
-            'status' => 'success',
-            'evidence' => [
-                'identifier' => $evidence->EvidenceIdentifier,
-                'ban_identifier' => $evidence->BanIdentifier,
-            ],
-        ]);
-    }
-
-    /**
-     * Matches: GET /api/v1/bans/list-evidence
-     */
     public function listEvidence(Request $request): JsonResponse
     {
-        $banIdentifier = $request->query('ban_identifier');
-
-        if (! $banIdentifier) {
-            return response()->json(['error' => 'ban_identifier query parameter is required'], 422);
-        }
-
+        $input = $request->validate(['ban_identifier' => ['required', 'uuid']]);
         $evidences = BannedAuthenticatableEvidence::query()
-            ->where('BanIdentifier', $banIdentifier)
-            ->get();
+            ->where('BanIdentifier', $input['ban_identifier'])->orderByDesc('CreatedAt')->get();
 
-        return response()->json([
-            'status' => 'success',
-            'evidences' => $evidences,
-        ]);
+        return response()->json(['status' => 'success', 'evidences' => $evidences]);
     }
 
-    /**
-     * Matches: POST /api/v1/bans/create-evidence
-     */
+    public function lookupEvidence(Request $request): JsonResponse
+    {
+        $input = $request->validate(['evidence_identifier' => ['required', 'ulid']]);
+        $evidence = BannedAuthenticatableEvidence::query()->findOrFail($input['evidence_identifier']);
+
+        return response()->json(['status' => 'success', 'evidence' => $evidence]);
+    }
+
     public function createEvidence(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'ban_identifier' => 'required|string',
-            'evidence_description' => 'required|string',
-            'evidence_data' => 'nullable|array',
+        $input = $request->validate([
+            'ban_identifier' => ['required', 'uuid'],
+            'evidence_uri' => ['required', 'url:http,https', 'max:1024'],
+        ]);
+        $ban = BannedAuthenticatable::query()->findOrFail($input['ban_identifier']);
+        $evidence = $ban->evidences()->create([
+            'BannedAuthenticatableEvidenceIdentifier' => (string) Str::ulid(),
+            'EvidenceURI' => $input['evidence_uri'],
+            'CreatedAt' => now(),
         ]);
 
-        $evidence = BannedAuthenticatableEvidence::query()->create([
-            'EvidenceIdentifier' => Str::uuid(),
-            'BanIdentifier' => $validated['ban_identifier'],
-            'EvidenceDescription' => $validated['evidence_description'],
-            'EvidenceData' => json_encode($validated['evidence_data'] ?? []),
-        ]);
-
-        return response()->json([
-            'status' => 'created',
-            'evidence' => $evidence,
-        ], 201);
+        return response()->json(['status' => 'created', 'evidence' => $evidence], 201);
     }
 
-    /**
-     * Matches: PUT /api/v1/bans/update-evidence
-     */
     public function updateEvidence(Request $request): JsonResponse
     {
-        $evidenceIdentifier = $request->input('evidence_identifier');
-
-        if (! $evidenceIdentifier) {
-            return response()->json(['error' => 'evidence_identifier is required'], 422);
-        }
-
-        $evidence = BannedAuthenticatableEvidence::query()
-            ->where('EvidenceIdentifier', $evidenceIdentifier)
-            ->first();
-
-        if (! $evidence) {
-            return response()->json(['error' => 'Evidence not found'], 404);
-        }
-
-        $validated = $request->validate([
-            'evidence_description' => 'nullable|string',
-            'evidence_data' => 'nullable|array',
+        $input = $request->validate([
+            'evidence_identifier' => ['required', 'ulid'],
+            'evidence_uri' => ['required', 'url:http,https', 'max:1024'],
         ]);
+        $evidence = BannedAuthenticatableEvidence::query()->findOrFail($input['evidence_identifier']);
+        $evidence->update(['EvidenceURI' => $input['evidence_uri']]);
 
-        if (isset($validated['evidence_description'])) {
-            $evidence->EvidenceDescription = $validated['evidence_description'];
-        }
-        if (isset($validated['evidence_data'])) {
-            $evidence->EvidenceData = json_encode($validated['evidence_data']);
-        }
-
-        $evidence->save();
-
-        return response()->json([
-            'status' => 'updated',
-            'evidence' => $evidence,
-        ]);
+        return response()->json(['status' => 'updated', 'evidence' => $evidence]);
     }
 
-    /**
-     * Matches: DELETE /api/v1/bans/delete-evidence
-     */
     public function deleteEvidence(Request $request): JsonResponse
     {
-        $evidenceIdentifier = $request->input('evidence_identifier');
-
-        if (! $evidenceIdentifier) {
-            return response()->json(['error' => 'evidence_identifier is required'], 422);
-        }
-
-        $evidence = BannedAuthenticatableEvidence::query()
-            ->where('EvidenceIdentifier', $evidenceIdentifier)
-            ->first();
-
-        if (! $evidence) {
-            return response()->json(['error' => 'Evidence not found'], 404);
-        }
-
-        $evidence->delete();
+        $input = $request->validate(['evidence_identifier' => ['required', 'ulid']]);
+        BannedAuthenticatableEvidence::query()->findOrFail($input['evidence_identifier'])->delete();
 
         return response()->json(['status' => 'deleted']);
+    }
+
+    private function actor(Request $request): string
+    {
+        foreach ($request->attributes->get('bearer_payload', [])['sub'] ?? [] as $subject) {
+            if (is_string($subject) && Str::startsWith($subject, 'authenticatable_id:')) {
+                $identifier = Str::after($subject, 'authenticatable_id:');
+                if (Str::isUuid($identifier)) {
+                    return $identifier;
+                }
+            }
+        }
+
+        abort(403);
+    }
+
+    private function requireConsistentExpiry(string $type, mixed $expires): void
+    {
+        if ((Str::startsWith($type, 'Temporary') && $expires === null)
+            || (Str::startsWith($type, 'Permanent') && $expires !== null)) {
+            throw ValidationException::withMessages(['ban_expires' => 'Temporary bans require an expiration, permanent bans cannot have one.']);
+        }
+    }
+
+    private function transaction(callable $operation): mixed
+    {
+        return DB::connection((new BannedAuthenticatable)->getConnectionName())->transaction($operation);
     }
 }

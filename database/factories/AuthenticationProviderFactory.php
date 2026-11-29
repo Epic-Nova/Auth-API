@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Factories\Factory;
  */
 class AuthenticationProviderFactory extends Factory
 {
+    protected $model = AuthenticationProvider::class;
+
     /**
      * Define the model's default state.
      *

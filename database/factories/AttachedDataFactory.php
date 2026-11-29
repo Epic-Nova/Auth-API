@@ -3,6 +3,9 @@
 namespace Database\Factories;
 
 use App\Models\Authentication\AttachedData;
+use App\Models\Authentication\AttachmentTarget;
+use App\Models\Authentication\Authenticatable;
+use App\Models\Authentication\Server;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -10,6 +13,8 @@ use Illuminate\Database\Eloquent\Factories\Factory;
  */
 class AttachedDataFactory extends Factory
 {
+    protected $model = AttachedData::class;
+
     /**
      * Define the model's default state.
      *
@@ -18,7 +23,22 @@ class AttachedDataFactory extends Factory
     public function definition(): array
     {
         return [
-            //
+            'AttachedOnIdentifier' => fn (): string => Authenticatable::query()->create([
+                'AuthenticatableIdentifier' => fake()->uuid(),
+                'AuthenticatableType' => 'Account',
+            ])->getKey(),
+            'AttachedOn' => AttachmentTarget::Authenticatable->value,
+            'AttachedDataType' => AttachableDataFactory::new(),
+            'AttachedData' => fake()->word(),
         ];
+    }
+
+    public function forServer(Server $server): static
+    {
+        return $this->state([
+            'AttachedOnIdentifier' => $server->getKey(),
+            'AttachedOn' => AttachmentTarget::Server->value,
+            'AttachedDataType' => AttachableDataFactory::new()->forServer(),
+        ]);
     }
 }

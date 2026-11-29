@@ -2,6 +2,7 @@
 
 namespace App\Traits;
 
+use App\Services\Authentication\RefreshSession;
 use Exception;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
@@ -36,6 +37,7 @@ trait LoginTokenTrait
         ?string $currentProfileId = null,
         ?string $oauthClientId = null,
         ?string $grantType = null,
+        bool $requireRegistry = false,
     ): array {
         $jti = uniqid('jti_', true);
         $issuer = config('auth.jwt.issuer', 'auth.epicnova.net');
@@ -61,17 +63,7 @@ trait LoginTokenTrait
             'grant_type' => $grantType,
         ], static fn (mixed $value): bool => $value !== null));
 
-        // Sign Access Token
-        $algorithmManager = new AlgorithmManager([new PS512]);
-        $jwsBuilder = new JWSBuilder($algorithmManager);
-        $serializer = new CompactSerializer;
-
-        $jws = $jwsBuilder->create()
-            ->withPayload($payload)
-            ->addSignature($this->getJwkFromConfig(), ['alg' => 'PS512', 'kid' => $kid])
-            ->build();
-
-        $accessToken = $serializer->serialize($jws);
+        $accessToken = $this->signJwt($payload, $kid);
 
         // Build & Sign Refresh Token
         $refreshTokenData = $this->generateRefreshJwt($jti, $issuer, $kid);
@@ -84,7 +76,7 @@ trait LoginTokenTrait
                 // The isolated local-bypass profile is allowed to validate the
                 // signer before optional token-registry persistence is ready.
                 // Every shared/production profile remains fail-closed.
-                if (! config('keyforge.local_login_bypass')) {
+                if ($requireRegistry || ! config('keyforge.local_login_bypass')) {
                     throw $exception;
                 }
                 Log::warning('Local bypass token registry persistence failed.', [
@@ -106,27 +98,40 @@ trait LoginTokenTrait
      */
     private function generateRefreshJwt(string $parentJti, string $issuer, string $kid): array
     {
-        $refreshJti = uniqid('rt_', true);
-        $algorithmManager = new AlgorithmManager([new PS512]);
-        $jwsBuilder = new JWSBuilder($algorithmManager);
-        $serializer = new CompactSerializer;
+        $refreshJti = 'rt_'.bin2hex(random_bytes(24));
+        $now = time();
+        $lifetime = max(1, min(2592000, (int) config('auth.jwt.refresh_ttl', 86400)));
 
         $payload = json_encode([
-            'iat' => time(),
+            'iat' => $now,
+            'nbf' => $now,
+            'exp' => $now + $lifetime,
             'iss' => $issuer,
+            'aud' => [RefreshSession::AUDIENCE],
             'jti' => $refreshJti,
+            'token_use' => 'refresh',
             'OriginalTokenJTI' => $parentJti,
-        ]);
-
-        $jws = $jwsBuilder->create()
-            ->withPayload($payload)
-            ->addSignature($this->getJwkFromConfig(), ['alg' => 'PS512', 'kid' => $kid])
-            ->build();
+        ], JSON_THROW_ON_ERROR);
 
         return [
-            'token' => $serializer->serialize($jws),
+            'token' => $this->signJwt($payload, $kid, RefreshSession::TYPE),
             'jti' => $refreshJti,
         ];
+    }
+
+    private function signJwt(string $payload, string $kid, ?string $type = null): string
+    {
+        $headers = ['alg' => 'PS512', 'kid' => $kid];
+        if ($type !== null) {
+            $headers['typ'] = $type;
+        }
+
+        $jws = (new JWSBuilder(new AlgorithmManager([new PS512])))->create()
+            ->withPayload($payload)
+            ->addSignature($this->getJwkFromConfig(), $headers)
+            ->build();
+
+        return (new CompactSerializer)->serialize($jws);
     }
 
     /**
@@ -134,7 +139,7 @@ trait LoginTokenTrait
      *
      * @throws Exception
      */
-    public function verifyAndDecodeToken(string $token, array $requiredClaims = []): array
+    public function verifyAndDecodeToken(string $token, array $requiredClaims = [], ?string $expectedType = null): array
     {
         $algorithmManager = new AlgorithmManager([new PS512]);
         $jwsVerifier = new JWSVerifier($algorithmManager);
@@ -142,10 +147,16 @@ trait LoginTokenTrait
         $headerChecker = new HeaderCheckerManager([new AlgorithmChecker(['PS512'])], [new JWSTokenSupport]);
 
         try {
-            $jws = $serializerManager->unserialize($token);
-            $headerChecker->check($jws, 0);
+            $jws = (new JWSLoader($serializerManager, $jwsVerifier, $headerChecker))
+                ->loadAndVerifyWithKey($token, $this->getJwkFromConfig(), $signatureIndex);
+            if ($expectedType !== null && ($jws->getSignature($signatureIndex)->getProtectedHeader()['typ'] ?? null) !== $expectedType) {
+                throw new Exception('Invalid token type.');
+            }
 
-            $payload = json_decode($jws->getPayload(), true);
+            $payload = json_decode($jws->getPayload(), true, flags: JSON_THROW_ON_ERROR);
+            if (! is_array($payload)) {
+                throw new Exception('Invalid token claims.');
+            }
 
             // Execute fundamental security checks
             $clock = new NativeClock('UTC');
@@ -159,14 +170,10 @@ trait LoginTokenTrait
 
             $claimChecker->check($payload, $requiredClaims);
 
-            // Cryptographic validation
-            $jwsLoader = new JWSLoader($serializerManager, $jwsVerifier, $headerChecker);
-            $jwsVerified = $jwsLoader->loadAndVerifyWithKey($token, $this->getJwkFromConfig(), $signatureIndex);
-
-            return json_decode($jwsVerified->getPayload(), true);
+            return $payload;
 
         } catch (Exception $e) {
-            Log::error('Token verification failure: '.$e->getMessage());
+            Log::debug('Token verification failed.', ['exception' => $e::class]);
             if (method_exists($this, 'HandleError')) {
                 $this->HandleError('errors.com.epicnova.token.invalid', [], ['msg' => $e->getMessage()]);
             }

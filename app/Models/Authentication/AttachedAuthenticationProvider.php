@@ -24,6 +24,8 @@ class AttachedAuthenticationProvider extends Model
 
     protected $guarded = [];
 
+    protected $hidden = ['ProviderData'];
+
     protected function casts(): array
     {
         return [

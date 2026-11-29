@@ -18,7 +18,12 @@ return new class extends Migration
 
             $table->string('IssuedRefreshTokenJTI', 128)
                 ->comment('The JTI of the issued refresh token.')
+                ->nullable()
                 ->unique('IssuedTokens_UniqueIndex');
+
+            $table->enum('TokenType', ['Access', 'Workload'])->default('Access');
+            $table->string('WorkloadInstanceIdentifier', 128)->nullable();
+            $table->index(['IssuedToAuthenticatable', 'TokenType', 'WorkloadInstanceIdentifier'], 'IssuedTokens_WorkloadInstanceIndex');
 
             $table->longText('TokenPayload')
                 ->comment('The payload of the issued bearer token.');

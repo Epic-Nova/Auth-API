@@ -3,9 +3,12 @@
 namespace App\Models\Authentication;
 
 use App\Traits\Relations\AuthenticationProviderRelationsTrait;
+use Database\Factories\AuthenticationProviderFactory;
+use Illuminate\Database\Eloquent\Attributes\UseFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
+#[UseFactory(AuthenticationProviderFactory::class)]
 class AuthenticationProvider extends Model
 {
     use AuthenticationProviderRelationsTrait;

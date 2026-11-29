@@ -16,6 +16,16 @@ return new class extends Migration
                 ->comment('The com identifier of the shard.')
                 ->primary();
 
+            $table->uuid('ServerAuthenticatableIdentifier')
+                ->nullable()
+                ->unique()
+                ->comment('Optional AuthConnection Application identity for this workload profile.');
+
+            $table->json('InfrastructureVpnMemberships')->nullable();
+            $table->string('InfrastructureRegistryLocator', 512)->nullable();
+            $table->json('InfrastructureScaling')->nullable();
+            $table->json('InfrastructureBootstrap')->nullable();
+
             $table->string('ParentShardIdentifier')
                 ->nullable()
                 ->comment('The com identifier of the parent shard.');

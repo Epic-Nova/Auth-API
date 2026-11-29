@@ -9,7 +9,7 @@ use RuntimeException;
 
 trait IssuedTokenTrait
 {
-    public function ConstructIssuedToken(string $issuedTokenJti, string $issuedRefreshTokenJti, string $tokenPayload): IssuedToken
+    public function ConstructIssuedToken(string $issuedTokenJti, ?string $issuedRefreshTokenJti, string $tokenPayload): IssuedToken
     {
         $payload = json_decode($tokenPayload, true) ?? [];
         $issuedToAuthenticatable = $this->resolveIssuedToAuthenticatable($payload['sub'] ?? []);

@@ -7,12 +7,24 @@ use App\Http\Controllers\Controller;
 use App\Models\Authorisation\Permission;
 use App\Models\Authorisation\Role;
 use App\Models\Authorisation\Scope;
+use App\Models\Authorisation\Shard;
+use App\Services\BearerTokenService;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
 
 class AuthorisationController extends Controller
 {
+    private const string ADMIN_ROLE = 'com.epicnova.roles.admin';
+
+    private const string IDENTIFIER_RULE = 'regex:/\A[A-Za-z0-9][A-Za-z0-9._:-]{0,254}\z/';
+
+    public function __construct(private readonly BearerTokenService $bearerTokenService) {}
+
     /**
      * Matches: GET /api/v1/authorisation
      */
@@ -20,7 +32,7 @@ class AuthorisationController extends Controller
     {
         $myCapabilities = CapabilityDiscoveryController::getCapabilitiesForFeature('v1', 'authorisation');
 
-        $roles = Role::query()->with(['permissions', 'scopes'])->orderBy('RoleName')->get();
+        $roles = Role::query()->with(['permissions', 'scopes'])->orderBy('RoleIdentifier')->get();
 
         return response()->json([
             'feature' => 'authorisation',
@@ -37,7 +49,7 @@ class AuthorisationController extends Controller
     {
         $roleIdentifier = $request->query('role_identifier');
 
-        if (! $roleIdentifier) {
+        if (! is_string($roleIdentifier) || $roleIdentifier === '') {
             return response()->json(['error' => 'role_identifier query parameter is required'], 422);
         }
 
@@ -53,7 +65,7 @@ class AuthorisationController extends Controller
             'status' => 'success',
             'role' => [
                 'identifier' => $role->RoleIdentifier,
-                'name' => $role->RoleName,
+                'name' => $role->RoleIdentifier,
             ],
         ]);
     }
@@ -65,7 +77,7 @@ class AuthorisationController extends Controller
     {
         $roles = Role::query()
             ->with(['permissions', 'scopes'])
-            ->orderBy('RoleName')
+            ->orderBy('RoleIdentifier')
             ->get();
 
         return response()->json([
@@ -99,15 +111,15 @@ class AuthorisationController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        $this->authorizeWrite($request, 'POST');
         $validated = $request->validate([
-            'role_name' => 'required|string|max:255',
-            'role_description' => 'nullable|string',
+            'role_identifier' => ['required', 'string', self::IDENTIFIER_RULE, Rule::unique(Role::class, 'RoleIdentifier')],
+            'parent_role_identifier' => ['nullable', 'string', 'max:255', Rule::exists(Role::class, 'RoleIdentifier')],
         ]);
 
         $role = Role::query()->create([
-            'RoleIdentifier' => Str::uuid(),
-            'RoleName' => $validated['role_name'],
-            'RoleDescription' => $validated['role_description'] ?? null,
+            'RoleIdentifier' => $validated['role_identifier'],
+            'ParentRoleIdentifier' => $validated['parent_role_identifier'] ?? null,
         ]);
 
         return response()->json([
@@ -119,27 +131,30 @@ class AuthorisationController extends Controller
     /**
      * Matches: PUT /api/v1/authorisation/{id}
      */
-    public function update(Request $request, string $id): JsonResponse
+    public function update(Request $request, ?string $id = null): JsonResponse
     {
-        $role = Role::query()->where('RoleIdentifier', $id)->first();
+        $this->authorizeWrite($request, 'PUT', 'PATCH');
+        $id ??= $request->validate(['role_identifier' => ['required', 'string', 'max:255']])['role_identifier'];
+        $validated = $request->validate([
+            'parent_role_identifier' => ['sometimes', 'nullable', 'string', 'max:255', Rule::exists(Role::class, 'RoleIdentifier')],
+        ]);
+
+        $role = Role::query()->find($id);
 
         if (! $role) {
             return response()->json(['error' => 'Role not found'], 404);
         }
 
-        $validated = $request->validate([
-            'role_name' => 'nullable|string|max:255',
-            'role_description' => 'nullable|string',
-        ]);
+        if (array_key_exists('parent_role_identifier', $validated)) {
+            $role = $role->getConnection()->transaction(function () use ($role, $validated): Role {
+                $role = Role::query()->lockForUpdate()->findOrFail($role->getKey());
+                $parent = $validated['parent_role_identifier'];
+                $this->validateParentAssignment($role, 'ParentRoleIdentifier', 'parent_role_identifier', $parent);
+                $role->update(['ParentRoleIdentifier' => $parent]);
 
-        if (isset($validated['role_name'])) {
-            $role->RoleName = $validated['role_name'];
+                return $role;
+            }, 3);
         }
-        if (isset($validated['role_description'])) {
-            $role->RoleDescription = $validated['role_description'];
-        }
-
-        $role->save();
 
         return response()->json([
             'status' => 'updated',
@@ -150,9 +165,11 @@ class AuthorisationController extends Controller
     /**
      * Matches: DELETE /api/v1/authorisation/{id}
      */
-    public function destroy(string $id): JsonResponse
+    public function destroy(Request $request, ?string $id = null): JsonResponse
     {
-        $role = Role::query()->where('RoleIdentifier', $id)->first();
+        $this->authorizeWrite($request, 'DELETE');
+        $id ??= $request->validate(['role_identifier' => ['required', 'string', 'max:255']])['role_identifier'];
+        $role = Role::query()->find($id);
 
         if (! $role) {
             return response()->json(['error' => 'Role not found'], 404);
@@ -168,7 +185,7 @@ class AuthorisationController extends Controller
      */
     public function indexScope(): JsonResponse
     {
-        $scopes = Scope::query()->orderBy('ScopeName')->get();
+        $scopes = Scope::query()->orderBy('ScopeIdentifier')->get();
 
         return response()->json([
             'status' => 'success',
@@ -183,7 +200,7 @@ class AuthorisationController extends Controller
     {
         $scopeIdentifier = $request->query('scope_identifier');
 
-        if (! $scopeIdentifier) {
+        if (! is_string($scopeIdentifier) || $scopeIdentifier === '') {
             return response()->json(['error' => 'scope_identifier query parameter is required'], 422);
         }
 
@@ -199,7 +216,7 @@ class AuthorisationController extends Controller
             'status' => 'success',
             'scope' => [
                 'identifier' => $scope->ScopeIdentifier,
-                'name' => $scope->ScopeName,
+                'name' => $scope->ScopeIdentifier,
             ],
         ]);
     }
@@ -209,7 +226,7 @@ class AuthorisationController extends Controller
      */
     public function listScope(): JsonResponse
     {
-        $scopes = Scope::query()->orderBy('ScopeName')->get();
+        $scopes = Scope::query()->orderBy('ScopeIdentifier')->get();
 
         return response()->json([
             'status' => 'success',
@@ -222,16 +239,18 @@ class AuthorisationController extends Controller
      */
     public function createScope(Request $request): JsonResponse
     {
+        $this->authorizeWrite($request, 'POST');
         $validated = $request->validate([
-            'scope_name' => 'required|string|max:255',
-            'scope_description' => 'nullable|string',
-            'is_active' => 'required|boolean',
+            'scope_identifier' => ['required', 'string', self::IDENTIFIER_RULE, Rule::unique(Scope::class, 'ScopeIdentifier')],
+            'scope_description' => ['nullable', 'string', 'max:255'],
+            'scope_shard' => ['required', 'string', 'max:255', Rule::exists(Shard::class, 'ShardIdentifier')],
+            'is_active' => ['required', 'boolean'],
         ]);
 
         $scope = Scope::query()->create([
-            'ScopeIdentifier' => Str::uuid(),
-            'ScopeName' => $validated['scope_name'],
+            'ScopeIdentifier' => $validated['scope_identifier'],
             'ScopeDescription' => $validated['scope_description'] ?? null,
+            'ScopeShard' => $validated['scope_shard'],
             'bIsActive' => $validated['is_active'],
         ]);
 
@@ -246,31 +265,26 @@ class AuthorisationController extends Controller
      */
     public function updateScope(Request $request): JsonResponse
     {
-        $scopeIdentifier = $request->input('scope_identifier');
+        $this->authorizeWrite($request, 'PUT', 'PATCH');
+        $validated = $request->validate([
+            'scope_identifier' => ['required', 'string', 'max:255'],
+            'scope_description' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'scope_shard' => ['sometimes', 'required', 'string', 'max:255', Rule::exists(Shard::class, 'ShardIdentifier')],
+            'is_active' => ['sometimes', 'required', 'boolean'],
+        ]);
 
-        if (! $scopeIdentifier) {
-            return response()->json(['error' => 'scope_identifier is required'], 422);
-        }
-
-        $scope = Scope::query()->where('ScopeIdentifier', $scopeIdentifier)->first();
-
+        $scope = Scope::query()->find($validated['scope_identifier']);
         if (! $scope) {
             return response()->json(['error' => 'Scope not found'], 404);
         }
 
-        $validated = $request->validate([
-            'scope_name' => 'nullable|string|max:255',
-            'scope_description' => 'nullable|string',
-            'is_active' => 'nullable|boolean',
-        ]);
-
-        if (isset($validated['scope_name'])) {
-            $scope->ScopeName = $validated['scope_name'];
-        }
-        if (isset($validated['scope_description'])) {
+        if (array_key_exists('scope_description', $validated)) {
             $scope->ScopeDescription = $validated['scope_description'];
         }
-        if (isset($validated['is_active'])) {
+        if (array_key_exists('scope_shard', $validated)) {
+            $scope->ScopeShard = $validated['scope_shard'];
+        }
+        if (array_key_exists('is_active', $validated)) {
             $scope->bIsActive = $validated['is_active'];
         }
 
@@ -287,9 +301,10 @@ class AuthorisationController extends Controller
      */
     public function deleteScope(Request $request): JsonResponse
     {
+        $this->authorizeWrite($request, 'DELETE');
         $scopeIdentifier = $request->input('scope_identifier');
 
-        if (! $scopeIdentifier) {
+        if (! is_string($scopeIdentifier) || $scopeIdentifier === '') {
             return response()->json(['error' => 'scope_identifier is required'], 422);
         }
 
@@ -309,7 +324,7 @@ class AuthorisationController extends Controller
      */
     public function indexPermission(): JsonResponse
     {
-        $permissions = Permission::query()->orderBy('PermissionName')->get();
+        $permissions = Permission::query()->orderBy('PermissionIdentifier')->get();
 
         return response()->json([
             'status' => 'success',
@@ -324,7 +339,7 @@ class AuthorisationController extends Controller
     {
         $permissionIdentifier = $request->query('permission_identifier');
 
-        if (! $permissionIdentifier) {
+        if (! is_string($permissionIdentifier) || $permissionIdentifier === '') {
             return response()->json(['error' => 'permission_identifier query parameter is required'], 422);
         }
 
@@ -340,7 +355,7 @@ class AuthorisationController extends Controller
             'status' => 'success',
             'permission' => [
                 'identifier' => $permission->PermissionIdentifier,
-                'name' => $permission->PermissionName,
+                'name' => $permission->PermissionIdentifier,
             ],
         ]);
     }
@@ -350,7 +365,7 @@ class AuthorisationController extends Controller
      */
     public function listPermission(): JsonResponse
     {
-        $permissions = Permission::query()->orderBy('PermissionName')->get();
+        $permissions = Permission::query()->orderBy('PermissionIdentifier')->get();
 
         return response()->json([
             'status' => 'success',
@@ -363,16 +378,20 @@ class AuthorisationController extends Controller
      */
     public function createPermission(Request $request): JsonResponse
     {
+        $this->authorizeWrite($request, 'POST');
         $validated = $request->validate([
-            'permission_name' => 'required|string|max:255',
-            'permission_description' => 'nullable|string',
-            'is_active' => 'required|boolean',
+            'permission_identifier' => ['required', 'string', self::IDENTIFIER_RULE, Rule::unique(Permission::class, 'PermissionIdentifier')],
+            'permission_description' => ['nullable', 'string', 'max:255'],
+            'parent_permission' => ['nullable', 'string', 'max:255', Rule::exists(Permission::class, 'PermissionIdentifier')],
+            'permission_scope' => ['nullable', 'string', 'max:255', Rule::exists(Scope::class, 'ScopeIdentifier')],
+            'is_active' => ['required', 'boolean'],
         ]);
 
         $permission = Permission::query()->create([
-            'PermissionIdentifier' => Str::uuid(),
-            'PermissionName' => $validated['permission_name'],
+            'PermissionIdentifier' => $validated['permission_identifier'],
             'PermissionDescription' => $validated['permission_description'] ?? null,
+            'ParentPermission' => $validated['parent_permission'] ?? null,
+            'PermissionScope' => $validated['permission_scope'] ?? null,
             'bIsActive' => $validated['is_active'],
         ]);
 
@@ -387,35 +406,42 @@ class AuthorisationController extends Controller
      */
     public function updatePermission(Request $request): JsonResponse
     {
-        $permissionIdentifier = $request->input('permission_identifier');
+        $this->authorizeWrite($request, 'PUT', 'PATCH');
+        $validated = $request->validate([
+            'permission_identifier' => ['required', 'string', 'max:255'],
+            'permission_description' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'parent_permission' => ['sometimes', 'nullable', 'string', 'max:255', Rule::exists(Permission::class, 'PermissionIdentifier')],
+            'permission_scope' => ['sometimes', 'nullable', 'string', 'max:255', Rule::exists(Scope::class, 'ScopeIdentifier')],
+            'is_active' => ['sometimes', 'required', 'boolean'],
+        ]);
 
-        if (! $permissionIdentifier) {
-            return response()->json(['error' => 'permission_identifier is required'], 422);
-        }
-
-        $permission = Permission::query()->where('PermissionIdentifier', $permissionIdentifier)->first();
-
+        $permission = Permission::query()->find($validated['permission_identifier']);
         if (! $permission) {
             return response()->json(['error' => 'Permission not found'], 404);
         }
 
-        $validated = $request->validate([
-            'permission_name' => 'nullable|string|max:255',
-            'permission_description' => 'nullable|string',
-            'is_active' => 'nullable|boolean',
-        ]);
+        $permission = $permission->getConnection()->transaction(function () use ($permission, $validated): Permission {
+            $permission = Permission::query()->lockForUpdate()->findOrFail($permission->getKey());
 
-        if (isset($validated['permission_name'])) {
-            $permission->PermissionName = $validated['permission_name'];
-        }
-        if (isset($validated['permission_description'])) {
-            $permission->PermissionDescription = $validated['permission_description'];
-        }
-        if (isset($validated['is_active'])) {
-            $permission->bIsActive = $validated['is_active'];
-        }
+            if (array_key_exists('parent_permission', $validated)) {
+                $parent = $validated['parent_permission'];
+                $this->validateParentAssignment($permission, 'ParentPermission', 'parent_permission', $parent);
+                $permission->ParentPermission = $parent;
+            }
+            if (array_key_exists('permission_description', $validated)) {
+                $permission->PermissionDescription = $validated['permission_description'];
+            }
+            if (array_key_exists('permission_scope', $validated)) {
+                $permission->PermissionScope = $validated['permission_scope'];
+            }
+            if (array_key_exists('is_active', $validated)) {
+                $permission->bIsActive = $validated['is_active'];
+            }
 
-        $permission->save();
+            $permission->save();
+
+            return $permission;
+        }, 3);
 
         return response()->json([
             'status' => 'updated',
@@ -428,9 +454,10 @@ class AuthorisationController extends Controller
      */
     public function deletePermission(Request $request): JsonResponse
     {
+        $this->authorizeWrite($request, 'DELETE');
         $permissionIdentifier = $request->input('permission_identifier');
 
-        if (! $permissionIdentifier) {
+        if (! is_string($permissionIdentifier) || $permissionIdentifier === '') {
             return response()->json(['error' => 'permission_identifier is required'], 422);
         }
 
@@ -443,5 +470,41 @@ class AuthorisationController extends Controller
         $permission->delete();
 
         return response()->json(['status' => 'deleted']);
+    }
+
+    private function authorizeWrite(Request $request, string ...$methods): void
+    {
+        if (! in_array($request->method(), $methods, true)) {
+            throw new MethodNotAllowedHttpException($methods);
+        }
+
+        try {
+            $payload = $this->bearerTokenService->resolvePayloadFromBearer($request->bearerToken());
+        } catch (RuntimeException) {
+            abort(401);
+        }
+
+        $roles = $payload['Roles'] ?? null;
+        abort_unless(is_array($roles) && in_array(self::ADMIN_ROLE, $roles, true), 403);
+    }
+
+    private function validateParentAssignment(Model $record, string $attribute, string $input, ?string $parent): void
+    {
+        $visited = [$record->getKey() => true];
+
+        while ($parent !== null) {
+            $ancestor = $record->newQuery()->lockForUpdate()->find($parent);
+            if ($ancestor === null) {
+                throw ValidationException::withMessages([$input => 'The selected parent does not exist.']);
+            }
+
+            $key = $ancestor->getKey();
+            if (isset($visited[$key])) {
+                throw ValidationException::withMessages([$input => 'The selected parent would create a cycle.']);
+            }
+
+            $visited[$key] = true;
+            $parent = $ancestor->getAttribute($attribute);
+        }
     }
 }

@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Models\Authentication\AttachableData;
+use App\Models\Authentication\AttachmentTarget;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -10,6 +11,8 @@ use Illuminate\Database\Eloquent\Factories\Factory;
  */
 class AttachableDataFactory extends Factory
 {
+    protected $model = AttachableData::class;
+
     /**
      * Define the model's default state.
      *
@@ -18,7 +21,13 @@ class AttachableDataFactory extends Factory
     public function definition(): array
     {
         return [
-            //
+            'AttachableDataName' => 'metadata-'.fake()->uuid(),
+            'AttachableForType' => AttachmentTarget::Authenticatable->value,
         ];
+    }
+
+    public function forServer(): static
+    {
+        return $this->state(['AttachableForType' => AttachmentTarget::Server->value]);
     }
 }

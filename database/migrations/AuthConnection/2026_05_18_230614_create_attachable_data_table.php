@@ -24,7 +24,7 @@ return new class extends Migration
                 ->nullable()
                 ->comment('A category of the AttachableData.');
 
-            $table->set('AttachableForType', ['Authenticatable', 'Account', 'Profile', 'AuthenticationProvider'])
+            $table->set('AttachableForType', ['Authenticatable', 'Account', 'Profile', 'AuthenticationProvider', 'Server'])
                 ->comment('Where the AttachableData can be attached to.');
 
             $table->enum(
@@ -94,7 +94,7 @@ return new class extends Migration
 
             $table->set(
                 'AttachmentPossibility',
-                ['OnAccountCreation', 'OnApplicationCreation', 'OnProfileCreation', 'InSettings']
+                ['OnAccountCreation', 'OnApplicationCreation', 'OnProfileCreation', 'InSettings', 'OnServerCreation']
             )
                 ->default('InSettings')
                 ->comment('Where this data can be attached.');
