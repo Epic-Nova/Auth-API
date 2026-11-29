@@ -37,7 +37,7 @@ class ServerLoginController extends Controller
         return (new WorkloadProfileResource($server))->response()->header('Cache-Control', 'no-store');
     }
 
-    public function registryState(Request $request, string $shard, BearerTokenService $tokens, PackageRegistryState $state): JsonResponse
+    public function registryState(Request $request, string $shard, string $area, BearerTokenService $tokens, PackageRegistryState $state): JsonResponse
     {
         [$server, $payload] = $this->authorizedWorkload($request, $shard, $tokens);
         abort_unless(($server->InfrastructureBootstrap['service'] ?? null) === 'package-registry'
@@ -45,7 +45,12 @@ class ServerLoginController extends Controller
             && in_array('com.epicnova.roles.package-registry-workload', $payload['Roles'], true)
             && $server->authenticatable->roles()->whereKey('com.epicnova.roles.package-registry-workload')->exists(), 403);
 
-        $value = $request->isMethod('GET') ? $state->read($server) : $state->store($server, $request->getContent());
+        $value = match ([$area, $request->isMethod('GET')]) {
+            ['assignments', true] => $state->readAssignments($server),
+            ['assignments', false] => $state->storeAssignments($server, $request->getContent()),
+            ['state', true] => $state->read($server),
+            ['state', false] => $state->store($server, $request->getContent()),
+        };
 
         return response()->json($value, headers: ['Cache-Control' => 'no-store']);
     }

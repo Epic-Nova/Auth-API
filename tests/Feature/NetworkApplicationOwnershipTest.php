@@ -250,6 +250,24 @@ test('registers a private Package Registry with only registry S3 vault access', 
             'storage' => ['schema_version' => 1, 'selected' => 's3', 'configs' => ['s3' => ['secret_access_key' => 'prohibited']]],
         ]))->assertUnprocessable();
         $this->getJson($path)->assertOk()->assertJsonPath('revision', 1)->assertJsonPath('storage.selected', 'cdn');
+
+        $assignments = '/api/v1/internal/package-registry/'.$registry.'/assignments';
+        $this->withToken('no-role')->getJson($assignments)->assertForbidden();
+        $this->withToken('good')->getJson($assignments)->assertOk()->assertJsonPath('revision', 0);
+
+        $pin = ['environment' => 'development', 'deployment' => 'testing', 'service' => 'api', 'instance' => 'instance-1',
+            'key' => 'demo-1.0.0', 'package' => '@demo/api', 'version' => '1.0.0', 'sha256' => $digest, 'retireAt' => null];
+        $assignmentBody = ['expected_revision' => 0, 'state' => ['version' => 1, 'assignments' => [$pin],
+            'grace' => (object) ['demo-1.0.0' => null], 'descriptions' => (object) []]];
+        $this->putJson($assignments, $assignmentBody)->assertOk()->assertJsonPath('revision', 1);
+        $this->getJson($assignments)->assertOk()->assertJsonPath('state.assignments.0.instance', 'instance-1')
+            ->assertJsonPath('state.assignments.0.retireAt', null);
+        $this->putJson($assignments, $assignmentBody)->assertConflict();
+        $assignmentBody['expected_revision'] = 1;
+        $assignmentBody['state']['assignments'][0]['retireAt'] = '2026-02-31T18:00:00.000Z';
+        $this->putJson($assignments, $assignmentBody)->assertUnprocessable();
+        $assignmentBody['state']['assignments'][0]['retireAt'] = '2026-12-02T18:00:00.000Z';
+        $this->putJson($assignments, $assignmentBody)->assertOk()->assertJsonPath('revision', 2);
     } finally {
         unlink($keyFile);
     }

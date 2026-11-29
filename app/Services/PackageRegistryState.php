@@ -17,6 +17,8 @@ final class PackageRegistryState
 
     private const int CATALOG_LIMIT = 1048576;
 
+    public const int ASSIGNMENT_LIMIT = 262144;
+
     public function read(Server $server): array
     {
         return $this->load($server);
@@ -48,6 +50,93 @@ final class PackageRegistryState
 
             return [...$settings, 'destinations' => $input->destinations];
         }, 3);
+    }
+
+    public function readAssignments(Server $server): array
+    {
+        $attachment = $this->attachments($server)->where('AttachedDataType', AttachableData::PACKAGE_INSTANCE_PINS)
+            ->first(['AttachedData']);
+        if ($attachment === null) {
+            return ['revision' => 0, 'state' => ['version' => 1, 'assignments' => [], 'grace' => (object) [], 'descriptions' => (object) []]];
+        }
+
+        $raw = $attachment->AttachedData;
+        abort_unless(is_string($raw) && strlen($raw) <= self::ASSIGNMENT_LIMIT, 503);
+        $snapshot = json_decode($raw);
+        abort_unless($snapshot instanceof stdClass && is_int($snapshot->revision ?? null) && $snapshot->revision > 0
+            && ($snapshot->state ?? null) instanceof stdClass, 503);
+
+        return ['revision' => $snapshot->revision, 'state' => $snapshot->state];
+    }
+
+    public function storeAssignments(Server $server, string $body): array
+    {
+        abort_if(strlen($body) > self::ASSIGNMENT_LIMIT, 413);
+        try {
+            $input = json_decode($body, false, 12, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            abort(422, 'Invalid package assignments.');
+        }
+        abort_unless($input instanceof stdClass && $this->exactKeys($input, ['expected_revision', 'state'])
+            && is_int($input->expected_revision) && $input->expected_revision >= 0, 422);
+        $this->validateAssignments($input->state);
+
+        return DB::connection('AuthConnection')->transaction(function () use ($server, $input): array {
+            abort_unless($server->authenticatable()->lockForUpdate()->first()?->getKey() === $server->getKey(), 403);
+            $current = $this->readAssignments($server);
+            abort_unless($current['revision'] === $input->expected_revision, 409, 'The package assignments changed.');
+            $next = ['revision' => $current['revision'] + 1, 'state' => $input->state];
+            $this->publish($server, AttachableData::PACKAGE_INSTANCE_PINS, $next, self::ASSIGNMENT_LIMIT);
+
+            return $next;
+        }, 3);
+    }
+
+    private function validateAssignments(mixed $state): void
+    {
+        abort_unless($state instanceof stdClass && $this->exactKeys($state, ['version', 'assignments', 'grace', 'descriptions'])
+            && $state->version === 1 && is_array($state->assignments) && count($state->assignments) <= 2000
+            && $state->grace instanceof stdClass && count(get_object_vars($state->grace)) <= 2000
+            && $state->descriptions instanceof stdClass && count(get_object_vars($state->descriptions)) <= 2000, 422);
+
+        $unique = [];
+        $keys = ['instance', 'service', 'environment', 'deployment', 'key', 'package', 'version', 'sha256'];
+        foreach ($state->assignments as $pin) {
+            abort_unless($pin instanceof stdClass && $this->exactKeys($pin, property_exists($pin, 'retireAt') ? [...$keys, 'retireAt'] : $keys), 422);
+            foreach (['instance', 'service', 'environment', 'deployment'] as $field) {
+                abort_unless(is_string($pin->$field) && preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/', $pin->$field) === 1, 422);
+            }
+            abort_unless($this->assignmentKey($pin->key)
+                && is_string($pin->package) && preg_match('/\A@?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?\z/', $pin->package) === 1 && strlen($pin->package) <= 180
+                && is_string($pin->version) && preg_match('/\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\z/', $pin->version) === 1 && strlen($pin->version) <= 64
+                && is_string($pin->sha256) && preg_match('/\A[a-f0-9]{64}\z/', $pin->sha256) === 1
+                && (($pin->retireAt ?? null) === null || $this->validRetirementDate($pin->retireAt)), 422);
+            $identifier = implode(':', [$pin->environment, $pin->deployment, $pin->service, $pin->instance, $pin->key]);
+            abort_if(isset($unique[$identifier]), 422);
+            $unique[$identifier] = true;
+        }
+        foreach ($state->grace as $key => $duration) {
+            abort_unless($this->assignmentKey($key) && ($duration === null || is_int($duration) && $duration >= 0 && $duration <= 31536000), 422);
+        }
+        foreach ($state->descriptions as $key => $description) {
+            abort_unless($this->assignmentKey($key) && is_string($description) && mb_strlen($description) <= 300
+                && preg_match('/[\x00-\x1f\x7f]/', $description) === 0, 422);
+        }
+    }
+
+    private function assignmentKey(mixed $key): bool
+    {
+        return is_string($key) && ! str_contains($key, '..') && preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,149}\z/', $key) === 1;
+    }
+
+    private function validRetirementDate(mixed $value): bool
+    {
+        if (! is_string($value) || preg_match('/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z/', $value) !== 1) {
+            return false;
+        }
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s.v\Z', $value, new \DateTimeZone('UTC'));
+
+        return $date !== false && $date->format('Y-m-d\TH:i:s.v\Z') === $value;
     }
 
     private function load(Server $server): array
