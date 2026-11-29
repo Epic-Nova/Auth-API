@@ -8,6 +8,7 @@ use App\Models\Authentication\OAuthClient;
 use App\Models\Authentication\Server;
 use App\Services\Authentication\ProviderMeshPrincipal;
 use App\Services\BearerTokenService;
+use App\Services\MeshPrimaryElection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -34,7 +35,7 @@ class CelestiaInstanceController extends Controller
     }
 
     /** @required-permission mesh.registry.write */
-    public function heartbeat(Request $request): JsonResponse
+    public function heartbeat(Request $request, MeshPrimaryElection $election): JsonResponse
     {
         $data = $request->validate([
             'instance_id' => ['required', 'string', 'max:128', 'regex:/\A[A-Za-z0-9][A-Za-z0-9._:-]*\z/'],
@@ -44,41 +45,56 @@ class CelestiaInstanceController extends Controller
             'uptime_seconds' => ['nullable', 'integer', 'min:0'],
             'capabilities' => ['nullable', 'array', 'max:128'],
             'capabilities.*' => ['string', 'max:128'],
+            'vote_term' => ['required_with:vote_candidate', 'integer', 'min:1'],
+            'vote_candidate' => ['required_with:vote_term', 'string', 'max:128', 'regex:/\A[A-Za-z][A-Za-z0-9._:-]*\z/'],
         ]);
         if (! $this->canPublish($request->attributes->get('bearer_payload', []), $data)) {
             return response()->json(['error' => 'forbidden'], 403);
         }
         $ttl = max(10, min(300, (int) config('celestia.mesh.heartbeat_ttl_seconds', 45)));
-        $accepted = Cache::lock(self::CACHE_INDEX.':lock', 5)->get(function () use ($data, $ttl): bool {
+        $isMeshNode = ! ProviderMeshPrincipal::allows($request->attributes->get('bearer_payload', []), 'mesh.registry.write');
+        $accepted = Cache::lock(self::CACHE_INDEX.':lock', 5)->get(function () use ($data, $ttl, $election, $isMeshNode): ?array {
             $ids = $this->activeIds();
             $id = $data['instance_id'];
             if (! isset($ids[$id]) && count($ids) >= self::MAX_ACTIVE_INSTANCES) {
-                return false;
+                return null;
             }
 
             $seenAt = now();
             $expiresAt = $seenAt->copy()->addSeconds($ttl);
-            $record = [...$data, 'last_seen_at' => $seenAt->toIso8601String(), 'expires_at' => $expiresAt->toIso8601String()];
+            $record = [...array_diff_key($data, ['vote_term' => true, 'vote_candidate' => true]), 'last_seen_at' => $seenAt->toIso8601String(), 'expires_at' => $expiresAt->toIso8601String()];
             if (! Cache::put(self::CACHE_RECORD_PREFIX.$id, $record, $expiresAt)) {
-                return false;
+                return null;
             }
 
             $ids[$id] = $expiresAt->timestamp;
 
-            return Cache::put(self::CACHE_INDEX, $ids, 300);
+            if (! Cache::put(self::CACHE_INDEX, $ids, 300)) {
+                return null;
+            }
+
+            return ['election' => $isMeshNode && in_array('mesh.primary', $data['capabilities'] ?? [], true)
+                ? $election->vote($data, $this->activeInstances())
+                : $election->snapshot($this->activeInstances())];
         });
-        if (! $accepted) {
+        if (! is_array($accepted)) {
             return response()->json(['error' => 'mesh_registry_unavailable'], 503);
         }
 
-        return response()->json(['status' => 'accepted', 'heartbeat_ttl_seconds' => $ttl]);
+        return response()->json(['status' => 'accepted', 'heartbeat_ttl_seconds' => $ttl, ...$accepted]);
     }
 
     /** @required-permission mesh.registry.read */
-    public function election(Request $request, BearerTokenService $tokens): JsonResponse
+    public function election(Request $request, BearerTokenService $tokens, MeshPrimaryElection $election): JsonResponse
     {
         if (! $this->allows($request, $tokens, 'mesh.registry.read')) return response()->json(['error' => 'forbidden'], 403);
-        return response()->json(['instances' => $this->activeInstances(), 'policy' => config('celestia.mesh.election')]);
+        $instances = $this->activeInstances();
+
+        return response()->json([
+            'instances' => $instances,
+            'policy' => config('celestia.mesh.election'),
+            'election' => $election->snapshot($instances),
+        ], headers: ['Cache-Control' => 'no-store']);
     }
 
     /** @required-permission celestia.update.read */

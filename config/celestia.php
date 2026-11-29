@@ -7,6 +7,7 @@ return [
         'provider_host_instance_id' => env('INFRA_PROVIDER_HOST_INSTANCE_ID'),
         'provider_host_endpoint' => env('INFRA_PROVIDER_HOST_MESH_ENDPOINT'),
         'heartbeat_ttl_seconds' => (int) env('CELESTIA_MESH_HEARTBEAT_TTL', 45),
+        'election_nodes' => array_values(array_filter(array_map('trim', explode(',', (string) env('CELESTIA_MESH_ELECTION_NODES', ''))))),
         'election' => [
             'minimum_quorum' => (int) env('CELESTIA_MESH_MINIMUM_QUORUM', 1),
             'criteria' => ['operator_priority', 'health', 'capabilities', 'uptime', 'instance_id'],

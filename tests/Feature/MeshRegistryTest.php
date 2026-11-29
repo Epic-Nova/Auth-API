@@ -101,3 +101,49 @@ test('the dedicated provider writer only registers the configured identity and e
         unlink($credential);
     }
 });
+
+test('a fixed roster elects one primary and loses it when quorum expires', function (): void {
+    $this->travelTo(now()->setTimestamp(intdiv(now()->timestamp, 90) * 90 + 10));
+    config(['celestia.mesh.election_nodes' => ['mesh-a', 'mesh-b', 'mesh-c']]);
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('mesh-reader')->andReturn([
+        'Scopes' => ['mesh.registry.read'], 'Permissions' => ['mesh.registry.read'],
+    ]);
+
+    $nodes = [];
+    foreach (['mesh-a', 'mesh-b'] as $id) {
+        $endpoint = 'https://'.$id.'.mesh.example.test';
+        $profile = Server::factory()->create([
+            'InfrastructureBootstrap' => ['mesh_registry' => [$id => ['endpoint' => $endpoint, 'capabilities' => ['mesh.primary']]]],
+        ]);
+        $client = OAuthClient::query()->create([
+            'OAuthClientIdentifier' => (string) Str::uuid(), 'ClientName' => 'Mesh voter '.$id,
+            'ClientSecretHash' => 'fixture', 'AllowedAudiences' => ['celestianova'], 'AllowedScopes' => ['mesh.registry.write'],
+            'IsActive' => true, 'ApplicationIdentity' => $profile->getKey(),
+        ]);
+        $tokens->shouldReceive('resolvePayloadFromBearer')->with($id)->andReturn([
+            'client_id' => $client->getKey(), 'sub' => ['client_id:'.$client->getKey()],
+            'grant_type' => 'client_credentials', 'aud' => ['celestianova'], 'Scopes' => ['mesh.registry.write'],
+        ]);
+        $nodes[$id] = ['instance_id' => $id, 'mesh_endpoint' => $endpoint, 'health' => 'healthy', 'capabilities' => ['mesh.primary']];
+    }
+
+    $base = '/api/v1/celestia-instances';
+    $term = $this->withToken('mesh-a')->postJson($base.'/heartbeat', $nodes['mesh-a'])
+        ->assertOk()->assertJsonPath('election.candidate', 'mesh-a')->assertJsonPath('election.primary', null)->json('election.term');
+    $vote = ['vote_term' => $term, 'vote_candidate' => 'mesh-a'];
+    $this->postJson($base.'/heartbeat', [...$nodes['mesh-a'], ...$vote])
+        ->assertOk()->assertJsonPath('election.primary', null)->assertJsonPath('election.votes', 1);
+    $this->postJson($base.'/heartbeat', [...$nodes['mesh-a'], ...$vote])
+        ->assertOk()->assertJsonPath('election.primary', null)->assertJsonPath('election.votes', 1);
+    $this->withToken('mesh-b')->postJson($base.'/heartbeat', [...$nodes['mesh-b'], ...$vote, 'vote_term' => $term - 1])
+        ->assertOk()->assertJsonPath('election.primary', null);
+    $this->postJson($base.'/heartbeat', [...$nodes['mesh-b'], ...$vote])
+        ->assertOk()->assertJsonPath('election.primary', 'mesh-a')->assertJsonPath('election.votes', 2);
+
+    $this->travel(35)->seconds();
+    $this->withToken('mesh-a')->postJson($base.'/heartbeat', [...$nodes['mesh-a'], ...$vote])->assertOk();
+    $this->travel(11)->seconds();
+    $this->withToken('mesh-reader')->getJson($base.'/election')
+        ->assertOk()->assertJsonPath('election.primary', null);
+});
