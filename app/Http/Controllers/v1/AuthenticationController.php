@@ -53,6 +53,9 @@ class AuthenticationController extends Controller
     public function login(AuthenticationLoginRequest $request): JsonResponse
     {
         $data = $request->validated();
+        if ($data['login_bypass'] ?? false) {
+            return response()->json(['error' => 'Use a Nova ID challenge to sign in.'], 403);
+        }
 
         $authenticatable = Authenticatable::query()
             ->where('AuthenticatableIdentifier', $data['authenticatable_identifier'])
@@ -79,7 +82,8 @@ class AuthenticationController extends Controller
             ], 404);
         }
 
-        if (! $provider->bCanUserLoginWithProvider) {
+        if ($provider->ProviderFriendlyIdentifier === 'com.epicnova.authentication_provider.local-bypass'
+            || ! $provider->bCanUserLoginWithProvider) {
             return response()->json([
                 'error' => 'Authentication provider does not support user login.',
             ], 403);
@@ -117,51 +121,40 @@ class AuthenticationController extends Controller
             ], 403);
         }
 
-        $useLocalBypass = (bool) ($data['login_bypass'] ?? false);
-        if ($useLocalBypass) {
-            if (! config('keyforge.local_login_bypass') ||
-                $provider->ProviderFriendlyIdentifier !== 'com.epicnova.authentication_provider.local-bypass') {
-                return response()->json([
-                    'error' => 'Local login bypass is not enabled for this provider.',
-                ], 403);
-            }
-        } else {
-            $providerBaseUrl = rtrim((string) config('services.authentication_providers.base_url'), '/');
-            if ($providerBaseUrl === '') {
-                return response()->json([
-                    'error' => 'Authentication provider service is not configured.',
-                ], 500);
-            }
+        $providerBaseUrl = rtrim((string) config('services.authentication_providers.base_url'), '/');
+        if ($providerBaseUrl === '') {
+            return response()->json([
+                'error' => 'Authentication provider service is not configured.',
+            ], 500);
+        }
 
-            $providerResponse = Http::timeout((int) config('services.authentication_providers.timeout', 5))
-                ->acceptJson()
-                ->post($providerBaseUrl.'/api/auth/login', [
-                    'authenticatable_identifier' => $authenticatable->AuthenticatableIdentifier,
-                    'provider_identifier' => $provider->ProviderFriendlyIdentifier,
-                    'provider_data' => $attachedProvider->ProviderData,
-                    'input' => $data['input'],
-                    'login_bypass' => false,
-                    'parameters' => $data['parameters'] ?? [],
-                ]);
+        $providerResponse = Http::timeout((int) config('services.authentication_providers.timeout', 5))
+            ->acceptJson()
+            ->post($providerBaseUrl.'/api/auth/login', [
+                'authenticatable_identifier' => $authenticatable->AuthenticatableIdentifier,
+                'provider_identifier' => $provider->ProviderFriendlyIdentifier,
+                'provider_data' => $attachedProvider->ProviderData,
+                'input' => $data['input'],
+                'parameters' => $data['parameters'] ?? [],
+            ]);
 
-            if (! $providerResponse->ok()) {
-                Log::warning('Auth provider request failed.', [
-                    'status' => $providerResponse->status(),
-                    'provider' => $provider->ProviderFriendlyIdentifier,
-                ]);
+        if (! $providerResponse->ok()) {
+            Log::warning('Auth provider request failed.', [
+                'status' => $providerResponse->status(),
+                'provider' => $provider->ProviderFriendlyIdentifier,
+            ]);
 
-                return response()->json([
-                    'error' => 'Authentication provider unavailable.',
-                    'status' => $providerResponse->status(),
-                    'provider' => $provider->ProviderFriendlyIdentifier,
-                ], 502);
-            }
+            return response()->json([
+                'error' => 'Authentication provider unavailable.',
+                'status' => $providerResponse->status(),
+                'provider' => $provider->ProviderFriendlyIdentifier,
+            ], 502);
+        }
 
-            if (! $providerResponse->json('ok', false)) {
-                return response()->json([
-                    'error' => 'Invalid credentials.',
-                ], 401);
-            }
+        if (! $providerResponse->json('ok', false)) {
+            return response()->json([
+                'error' => 'Invalid credentials.',
+            ], 401);
         }
 
         $authenticatable->load('account.profile');
