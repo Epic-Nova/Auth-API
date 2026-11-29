@@ -9,6 +9,7 @@ use App\Models\Authentication\Server;
 use App\Services\Authentication\ProviderMeshPrincipal;
 use App\Services\BearerTokenService;
 use App\Services\MeshPrimaryElection;
+use App\Services\PackageRegistryState;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -94,6 +95,49 @@ class CelestiaInstanceController extends Controller
             'instances' => $instances,
             'policy' => config('celestia.mesh.election'),
             'election' => $election->snapshot($instances),
+        ], headers: ['Cache-Control' => 'no-store']);
+    }
+
+    public function replicaPlan(Request $request, MeshPrimaryElection $election, PackageRegistryState $registry): JsonResponse
+    {
+        $input = $request->validate([
+            'worker' => ['required', 'string', 'regex:/\A[A-Za-z][A-Za-z0-9._:-]{0,127}\z/'],
+            'service' => ['required', 'string', 'regex:/\A[a-z][a-z0-9-]{0,63}\z/'],
+            'environment' => ['required', 'in:development,staging,production'],
+            'deployment' => ['required', 'in:testing,alpha,beta,release'],
+        ]);
+
+        $instances = $this->activeInstances();
+        $worker = collect($instances)->firstWhere('instance_id', $input['worker']);
+        $claims = $request->attributes->get('bearer_payload', []);
+        abort_if($worker === null || $worker['health'] !== 'healthy'
+            || ProviderMeshPrincipal::allows($claims, 'mesh.registry.write')
+            || ! $this->canPublish($claims, [...$worker, 'capabilities' => ['mesh.replica']]), 403);
+        $client = OAuthClient::query()->findOrFail($claims['client_id']);
+        $node = Server::query()->findOrFail($client->ApplicationIdentity);
+        $scope = implode(':', [$input['environment'], $input['deployment'], $input['service']]);
+        $binding = $node->InfrastructureBootstrap['mesh_registry'][$input['worker']]['replicas'][$scope] ?? null;
+        abort_unless(is_array($binding) && is_string($binding['application_id'] ?? null)
+            && is_string($binding['registry_shard'] ?? null) && is_string($binding['package_id'] ?? null), 403);
+
+        $lease = $election->snapshot($instances);
+        abort_unless(is_string($lease['primary'] ?? null) && $lease['expires_at'] > now()->timestamp, 503);
+        $profile = Server::query()->where('bIsActive', true)->findOrFail($binding['application_id']);
+        abort_unless(($profile->InfrastructureBootstrap['service'] ?? null) === $input['service'], 409);
+        $registryProfile = Server::query()->where('bIsActive', true)->where('ShardIdentifier', $binding['registry_shard'])->firstOrFail();
+        abort_unless(($registryProfile->InfrastructureBootstrap['service'] ?? null) === 'package-registry', 409);
+        $snapshot = $registry->readAssignments($registryProfile);
+        $pins = array_values(array_filter((array) data_get($snapshot, 'state.assignments', []), static function (mixed $pin) use ($input, $binding): bool {
+            return is_object($pin) && ! property_exists($pin, 'instance')
+                && ($pin->environment ?? null) === $input['environment'] && ($pin->deployment ?? null) === $input['deployment']
+                && ($pin->service ?? null) === $input['service'] && ($pin->package ?? null) === $binding['package_id'];
+        }));
+
+        return response()->json([
+            'election' => $lease,
+            'revision' => $snapshot['revision'],
+            'assignments' => $pins,
+            'scaling' => (object) ($profile->InfrastructureScaling['horizontal'] ?? []),
         ], headers: ['Cache-Control' => 'no-store']);
     }
 

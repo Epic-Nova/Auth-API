@@ -1,9 +1,11 @@
 <?php
 
+use App\Models\Authentication\AttachableData;
 use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\OAuthClient;
 use App\Models\Authentication\Server;
 use App\Services\BearerTokenService;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -110,12 +112,42 @@ test('a fixed roster elects one primary and loses it when quorum expires', funct
         'Scopes' => ['mesh.registry.read'], 'Permissions' => ['mesh.registry.read'],
     ]);
 
+    $service = Server::factory()->create([
+        'InfrastructureBootstrap' => ['service' => 'auth-api'],
+        'InfrastructureScaling' => ['horizontal' => ['enabled' => true, 'min_replicas' => 1]],
+    ]);
+    $registry = Server::factory()->create([
+        'ShardIdentifier' => 'infra.package-registry',
+        'InfrastructureBootstrap' => ['service' => 'package-registry'],
+    ]);
+    DB::connection('AuthConnection')->getSchemaBuilder()->create('AttachedData', function (Blueprint $table): void {
+        $table->string('AttachedOn');
+        $table->string('AttachedOnIdentifier');
+        $table->string('AttachedDataType');
+        $table->text('AttachedData');
+        $table->boolean('bIsPrimary');
+    });
+    $pin = ['environment' => 'development', 'deployment' => 'testing', 'service' => 'auth-api',
+        'key' => 'auth-1.2.3', 'package' => 'net.epicnova.auth-api', 'version' => '1.2.3', 'sha256' => str_repeat('a', 64)];
+    DB::connection('AuthConnection')->table('AttachedData')->insert([
+        'AttachedOn' => 'Server', 'AttachedOnIdentifier' => $registry->getKey(),
+        'AttachedDataType' => AttachableData::PACKAGE_INSTANCE_PINS, 'bIsPrimary' => true,
+        'AttachedData' => json_encode(['revision' => 4, 'state' => ['assignments' => [
+            $pin, [...$pin, 'instance' => 'legacy-1'], [...$pin, 'service' => 'other'],
+        ]]], JSON_THROW_ON_ERROR),
+    ]);
+
     $nodes = [];
-    foreach (['mesh-a', 'mesh-b'] as $id) {
+    foreach (['mesh-a', 'mesh-b', 'mesh-c'] as $id) {
         $endpoint = 'https://'.$id.'.mesh.example.test';
-        $profile = Server::factory()->create([
-            'InfrastructureBootstrap' => ['mesh_registry' => [$id => ['endpoint' => $endpoint, 'capabilities' => ['mesh.primary']]]],
-        ]);
+        $capabilities = $id === 'mesh-b' ? ['mesh.primary', 'mesh.replica'] : ['mesh.primary'];
+        $binding = ['endpoint' => $endpoint, 'capabilities' => $capabilities];
+        if ($id === 'mesh-b') {
+            $binding['replicas']['development:testing:auth-api'] = [
+                'application_id' => $service->getKey(), 'registry_shard' => $registry->ShardIdentifier, 'package_id' => $pin['package'],
+            ];
+        }
+        $profile = Server::factory()->create(['InfrastructureBootstrap' => ['mesh_registry' => [$id => $binding]]]);
         $client = OAuthClient::query()->create([
             'OAuthClientIdentifier' => (string) Str::uuid(), 'ClientName' => 'Mesh voter '.$id,
             'ClientSecretHash' => 'fixture', 'AllowedAudiences' => ['celestianova'], 'AllowedScopes' => ['mesh.registry.write'],
@@ -125,7 +157,7 @@ test('a fixed roster elects one primary and loses it when quorum expires', funct
             'client_id' => $client->getKey(), 'sub' => ['client_id:'.$client->getKey()],
             'grant_type' => 'client_credentials', 'aud' => ['celestianova'], 'Scopes' => ['mesh.registry.write'],
         ]);
-        $nodes[$id] = ['instance_id' => $id, 'mesh_endpoint' => $endpoint, 'health' => 'healthy', 'capabilities' => ['mesh.primary']];
+        $nodes[$id] = ['instance_id' => $id, 'mesh_endpoint' => $endpoint, 'health' => 'healthy', 'capabilities' => $capabilities];
     }
 
     $base = '/api/v1/celestia-instances';
@@ -141,9 +173,29 @@ test('a fixed roster elects one primary and loses it when quorum expires', funct
     $this->postJson($base.'/heartbeat', [...$nodes['mesh-b'], ...$vote])
         ->assertOk()->assertJsonPath('election.primary', 'mesh-a')->assertJsonPath('election.votes', 2);
 
+    $path = '/api/v1/internal/celestia/replica-plan?worker=mesh-b&service=auth-api&environment=development&deployment=testing';
+    $this->getJson($path)->assertOk()->assertJsonCount(1, 'assignments')->assertJsonPath('assignments.0', $pin)
+        ->assertJsonPath('scaling.min_replicas', 1)->assertJsonPath('election.primary', 'mesh-a');
+    $this->withToken('mesh-a')->getJson($path)->assertForbidden();
+
+    // The active primary disappears. The surviving two nodes keep their leases alive.
     $this->travel(35)->seconds();
-    $this->withToken('mesh-a')->postJson($base.'/heartbeat', [...$nodes['mesh-a'], ...$vote])->assertOk();
+    $this->withToken('mesh-b')->postJson($base.'/heartbeat', [...$nodes['mesh-b'], ...$vote])->assertOk();
+    $this->withToken('mesh-c')->postJson($base.'/heartbeat', [...$nodes['mesh-c'], ...$vote])->assertOk();
     $this->travel(11)->seconds();
-    $this->withToken('mesh-reader')->getJson($base.'/election')
-        ->assertOk()->assertJsonPath('election.primary', null);
+    $this->withToken('mesh-reader')->getJson($base.'/election')->assertOk()->assertJsonPath('election.primary', null);
+    $this->withToken('mesh-b')->getJson($path)->assertServiceUnavailable();
+
+    $this->travelTo(now()->setTimestamp(($term + 1) * 90 - 5));
+    $this->withToken('mesh-b')->postJson($base.'/heartbeat', [...$nodes['mesh-b'], ...$vote])->assertOk();
+    $this->withToken('mesh-c')->postJson($base.'/heartbeat', [...$nodes['mesh-c'], ...$vote])->assertOk();
+    $this->travel(6)->seconds();
+    $this->withToken('mesh-b')->postJson($base.'/heartbeat', $nodes['mesh-b'])->assertOk()
+        ->assertJsonPath('election.candidate', 'mesh-b');
+    $nextVote = ['vote_term' => $term + 1, 'vote_candidate' => 'mesh-b'];
+    $this->postJson($base.'/heartbeat', [...$nodes['mesh-b'], ...$nextVote])->assertOk()->assertJsonPath('election.primary', null);
+    $this->withToken('mesh-c')->postJson($base.'/heartbeat', [...$nodes['mesh-c'], ...$nextVote])->assertOk()
+        ->assertJsonPath('election.primary', 'mesh-b');
+    $this->withToken('mesh-b')->getJson($path)->assertOk()->assertJsonPath('election.primary', 'mesh-b')
+        ->assertJsonPath('election.term', $term + 1);
 });

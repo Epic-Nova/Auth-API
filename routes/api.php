@@ -196,6 +196,9 @@ Route::prefix('v1/oauth')->controller(OAuthController::class)->group(function ()
     Route::post('/device-token', 'deviceToken');
 });
 
+Route::get('/v1/internal/celestia/replica-plan', [CelestiaInstanceController::class, 'replicaPlan'])
+    ->middleware(['auth.bearer', 'throttle:120,1,mesh-replica-plans']);
+
 Route::prefix('v1/celestia-instances')->controller(CelestiaInstanceController::class)
     ->middleware('auth.bearer')->group(function (): void {
         Route::get('/', 'index');
