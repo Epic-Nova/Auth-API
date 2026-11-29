@@ -77,6 +77,16 @@ class WorkloadProfileResource extends JsonResource
             }
         }
 
+        if (is_array($metadata['horizontal'] ?? null)) {
+            $horizontal = array_filter(Arr::only($metadata['horizontal'], [
+                'min_replicas', 'max_replicas', 'scale_up_percent', 'scale_down_percent', 'cooldown_seconds',
+            ]), static fn (mixed $value): bool => is_int($value) && $value >= 0);
+            if (is_bool($metadata['horizontal']['enabled'] ?? null)) {
+                $horizontal['enabled'] = $metadata['horizontal']['enabled'];
+            }
+            $scaling['horizontal'] = (object) $horizontal;
+        }
+
         return $scaling;
     }
 

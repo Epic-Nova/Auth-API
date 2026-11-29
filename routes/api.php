@@ -54,6 +54,9 @@ Route::post('/v1/internal/authentication-providers/workload-lease', HostedProvid
     ->middleware('throttle:60,1,hosted-provider-workload-lease');
 Route::get('/v1/network-admin/applications', [NetworkApplicationController::class, 'index'])
     ->middleware(['throttle:60,1,owned-applications', 'auth.bearer']);
+Route::match(['GET', 'PUT'], '/v1/network-admin/applications/{application}/scaling', [NetworkApplicationController::class, 'scaling'])
+    ->whereUuid('application')
+    ->middleware(['throttle:60,1,owned-scaling', 'auth.bearer']);
 
 Route::get('/v1/authentication/bootstrap', [AuthenticationBootstrapController::class, 'show'])
     ->middleware('throttle:60,1,nova-auth-bootstrap');

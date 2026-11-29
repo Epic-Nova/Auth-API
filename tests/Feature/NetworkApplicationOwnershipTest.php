@@ -131,6 +131,19 @@ test('lists only owned Applications and rechecks real current Account role membe
         ->assertJsonMissing(['application_id' => $unowned->getKey()]);
     $this->getJson($path.'?page=2&per_page=1')->assertOk()->assertJsonCount(1, 'data');
     $this->getJson($path.'?page=101&per_page=101')->assertUnprocessable()->assertJsonValidationErrors(['page', 'per_page']);
+    $policy = [
+        'enabled' => true, 'min_replicas' => 1, 'max_replicas' => 3,
+        'scale_up_percent' => 70, 'scale_down_percent' => 25, 'cooldown_seconds' => 60,
+    ];
+    $ownedScaling = $path.'/'.$owned->getKey().'/scaling';
+    $owned->forceFill(['InfrastructureScaling' => ['enabled' => false]])->save();
+    $this->getJson($ownedScaling)->assertOk()->assertJsonCount(0, 'policy');
+    $this->putJson($ownedScaling, [...$policy, 'min_replicas' => 4])->assertUnprocessable();
+    $this->putJson($path.'/'.$foreign->getKey().'/scaling', $policy)->assertNotFound();
+    $this->putJson($ownedScaling, $policy)->assertOk()->assertJsonPath('policy', $policy);
+    $this->getJson($ownedScaling)->assertOk()->assertJsonPath('policy', $policy);
+    expect($owned->refresh()->InfrastructureScaling)->toBe(['enabled' => false, 'horizontal' => $policy]);
+
     $owner->authenticatable->roles()->detach(NetworkApplicationOwnership::ROLE);
     $this->getJson($path)->assertForbidden();
 });
@@ -257,11 +270,14 @@ test('registers a private Package Registry with only registry S3 vault access', 
 
         $pin = ['environment' => 'development', 'deployment' => 'testing', 'service' => 'api', 'instance' => 'instance-1',
             'key' => 'demo-1.0.0', 'package' => '@demo/api', 'version' => '1.0.0', 'sha256' => $digest, 'retireAt' => null];
-        $assignmentBody = ['expected_revision' => 0, 'state' => ['version' => 1, 'assignments' => [$pin],
+        $namespacePin = $pin;
+        unset($namespacePin['instance'], $namespacePin['retireAt']);
+        $assignmentBody = ['expected_revision' => 0, 'state' => ['version' => 1, 'assignments' => [$pin, $namespacePin],
             'grace' => (object) ['demo-1.0.0' => null], 'descriptions' => (object) []]];
         $this->putJson($assignments, $assignmentBody)->assertOk()->assertJsonPath('revision', 1);
         $this->getJson($assignments)->assertOk()->assertJsonPath('state.assignments.0.instance', 'instance-1')
-            ->assertJsonPath('state.assignments.0.retireAt', null);
+            ->assertJsonPath('state.assignments.0.retireAt', null)
+            ->assertJsonPath('state.assignments.1.service', 'api')->assertJsonMissingPath('state.assignments.1.instance');
         $this->putJson($assignments, $assignmentBody)->assertConflict();
         $assignmentBody['expected_revision'] = 1;
         $assignmentBody['state']['assignments'][0]['retireAt'] = '2026-02-31T18:00:00.000Z';

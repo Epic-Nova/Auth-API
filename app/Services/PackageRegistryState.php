@@ -100,10 +100,12 @@ final class PackageRegistryState
             && $state->descriptions instanceof stdClass && count(get_object_vars($state->descriptions)) <= 2000, 422);
 
         $unique = [];
-        $keys = ['instance', 'service', 'environment', 'deployment', 'key', 'package', 'version', 'sha256'];
+        $keys = ['service', 'environment', 'deployment', 'key', 'package', 'version', 'sha256'];
         foreach ($state->assignments as $pin) {
-            abort_unless($pin instanceof stdClass && $this->exactKeys($pin, property_exists($pin, 'retireAt') ? [...$keys, 'retireAt'] : $keys), 422);
-            foreach (['instance', 'service', 'environment', 'deployment'] as $field) {
+            abort_unless($pin instanceof stdClass, 422);
+            $optional = array_intersect(['instance', 'retireAt'], array_keys(get_object_vars($pin)));
+            abort_unless($this->exactKeys($pin, [...$keys, ...$optional]), 422);
+            foreach (array_intersect(['instance', 'service', 'environment', 'deployment'], [...$keys, ...$optional]) as $field) {
                 abort_unless(is_string($pin->$field) && preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/', $pin->$field) === 1, 422);
             }
             abort_unless($this->assignmentKey($pin->key)
@@ -111,7 +113,7 @@ final class PackageRegistryState
                 && is_string($pin->version) && preg_match('/\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\z/', $pin->version) === 1 && strlen($pin->version) <= 64
                 && is_string($pin->sha256) && preg_match('/\A[a-f0-9]{64}\z/', $pin->sha256) === 1
                 && (($pin->retireAt ?? null) === null || $this->validRetirementDate($pin->retireAt)), 422);
-            $identifier = implode(':', [$pin->environment, $pin->deployment, $pin->service, $pin->instance, $pin->key]);
+            $identifier = implode(':', [$pin->environment, $pin->deployment, $pin->service, $pin->instance ?? '', $pin->key]);
             abort_if(isset($unique[$identifier]), 422);
             $unique[$identifier] = true;
         }
