@@ -7,11 +7,14 @@ use App\Models\Authentication\AttachedAuthenticationProvider;
 use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\AuthenticationProvider;
 use App\Models\Authentication\EmailIdentity;
+use App\Models\Authorisation\AuthenticatableRoleReference;
+use App\Models\Authorisation\Role;
 use App\Services\Authentication\LoginFactorPolicy;
 use App\Services\Authentication\PasswordResetService;
 use App\Services\Authentication\ProviderCredentialAttachments;
 use App\Services\Authentication\ProviderVerificationClient;
 use App\Services\Identity\EmailAddressRegistry;
+use App\Services\NetworkApplicationOwnership;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -82,6 +85,15 @@ final class SeedDevNovaIdCommand extends Command
                     }
                 }
             }, 3);
+
+            if (! Role::query()->whereKey(NetworkApplicationOwnership::ROLE)->exists()) {
+                throw new RuntimeException('The Network Administrator role has not been seeded.');
+            }
+
+            AuthenticatableRoleReference::query()->firstOrCreate(
+                ['AuthenticatableIdentifier' => self::FIXTURE_ACCOUNT, 'RoleIdentifier' => NetworkApplicationOwnership::ROLE],
+                ['AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid()],
+            );
         } catch (RuntimeException) {
             $this->error('The development Account could not be provisioned.');
 
