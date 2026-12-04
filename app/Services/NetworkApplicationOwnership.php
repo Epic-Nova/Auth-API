@@ -12,7 +12,19 @@ use Illuminate\Support\Str;
 
 final class NetworkApplicationOwnership
 {
+    public const string PLATFORM_ADMIN = 'com.epicnova.roles.admin';
+
     public const string ROLE = 'com.epicnova.roles.network-administrator';
+
+    public function verifiedPlatformAdmin(array $payload): ?Account
+    {
+        return $this->verifiedAccountWithRole($payload, self::PLATFORM_ADMIN);
+    }
+
+    public function canManageServerProfiles(array $payload): bool
+    {
+        return $this->verifiedPlatformAdmin($payload) !== null || $this->verifiedOwner($payload) !== null;
+    }
 
     public function verifiedOwner(array $payload): ?Account
     {

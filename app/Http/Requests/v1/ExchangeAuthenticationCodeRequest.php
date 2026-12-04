@@ -26,8 +26,9 @@ class ExchangeAuthenticationCodeRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'grant_type' => ['required', Rule::in(['authorization_code'])],
-            'code' => ['required', 'string', 'size:43', 'regex:/^[A-Za-z0-9_-]+$/'],
+            'grant_type' => ['required', Rule::in(['authorization_code', 'portal_refresh', 'portal_revoke'])],
+            'code' => ['required_if:grant_type,authorization_code', 'prohibited_unless:grant_type,authorization_code', 'string', 'size:43', 'regex:/^[A-Za-z0-9_-]+$/'],
+            'refresh_token' => ['required_unless:grant_type,authorization_code', 'prohibited_if:grant_type,authorization_code', 'string', 'regex:/\A[A-Za-z0-9_-]{43}\z/'],
             'client_id' => ['required', 'uuid'],
             'client_secret' => ['required', 'string', 'max:1024'],
             'response_mode' => ['sometimes', Rule::in(['identity_only'])],

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\v1;
 use App\Http\Controllers\CapabilityDiscoveryController;
 use App\Http\Controllers\Controller;
 use App\Models\Authentication\AttachedAuthenticationProvider;
+use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\AuthenticationProvider;
 use App\Models\Authentication\AuthenticationProviderScriptFunctionBlacklist;
 use Illuminate\Http\JsonResponse;
@@ -228,12 +229,16 @@ class AuthenticationProviderController extends Controller
             'provider_data' => 'nullable|array',
         ]);
 
+        $target = $this->managedAttachmentTarget($validated['authenticatable_identifier']);
+        $provider = AuthenticationProvider::query()->findOrFail($validated['provider_identifier']);
+
         $attached = AttachedAuthenticationProvider::query()->create([
-            'AuthenticatableIdentifier' => $validated['authenticatable_identifier'],
-            'AuthenticationProviderIdentifier' => $validated['provider_identifier'],
+            'AttachedAuthenticationProviderIdentifier' => (string) Str::ulid(),
+            'AuthenticatableIdentifier' => $target->getKey(),
+            'AuthenticationProviderIdentifier' => $provider->getKey(),
             'bIsPrimary' => $validated['is_primary'] ?? false,
-            'ProviderData' => json_encode($validated['provider_data'] ?? []),
-            'ProviderState' => 'Active',
+            'ProviderData' => json_encode($validated['provider_data'] ?? [], JSON_THROW_ON_ERROR),
+            'ProviderState' => 'Unverified',
         ]);
 
         return response()->json([
@@ -259,10 +264,12 @@ class AuthenticationProviderController extends Controller
             return response()->json(['error' => 'Attached provider not found'], 404);
         }
 
+        $this->managedAttachmentTarget($attached->AuthenticatableIdentifier);
+
         $validated = $request->validate([
             'is_primary' => 'nullable|boolean',
             'provider_data' => 'nullable|array',
-            'provider_state' => 'nullable|string',
+            'provider_state' => 'nullable|in:Unverified,Verified,Disabled',
         ]);
 
         if (isset($validated['is_primary'])) {
@@ -300,9 +307,18 @@ class AuthenticationProviderController extends Controller
             return response()->json(['error' => 'Attached provider not found'], 404);
         }
 
+        $this->managedAttachmentTarget($attached->AuthenticatableIdentifier);
         $attached->delete();
 
         return response()->json(['status' => 'deleted']);
+    }
+
+    private function managedAttachmentTarget(string $identifier): Authenticatable
+    {
+        $target = Authenticatable::query()->findOrFail($identifier);
+        abort_if($target->AuthenticatableType === 'Account', 409, 'Use the verified Nova ID workflow for account sign-in methods.');
+
+        return $target;
     }
 
     /**

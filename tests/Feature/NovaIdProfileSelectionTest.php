@@ -488,8 +488,23 @@ test('binds the validated profile to the issued Portal token without adding Acco
             ])
             ->and($claims['Permissions'])->toBe([])
             ->and($claims['Scopes'])->toBe(['portal.network.read']);
-        $profile->delete();
+        $this->travel(301)->seconds();
         expect(fn () => $bearer->resolvePayloadFromBearer($token))->toThrow(RuntimeException::class);
+        $refresh = [
+            'client_id' => $this->client->getKey(),
+            'client_secret' => $this->clientSecret,
+            'grant_type' => 'portal_refresh',
+            'refresh_token' => $result['portal_refresh']['refresh_token'],
+        ];
+        $this->postJson('/api/v1/authentication/exchange', array_replace($refresh, ['client_secret' => 'incorrect']))
+            ->assertUnauthorized();
+        $renewed = $this->postJson('/api/v1/authentication/exchange', $refresh)->assertOk()
+            ->json('portal_access.access_token');
+        expect($renewed)->not->toBe($token)
+            ->and($bearer->resolvePayloadFromBearer($renewed)['CurrentProfile'])->toBe($profile->getKey());
+        $profile->delete();
+        $this->postJson('/api/v1/authentication/exchange', $refresh)->assertUnauthorized();
+        expect(fn () => $bearer->resolvePayloadFromBearer($renewed))->toThrow(RuntimeException::class);
     } finally {
         putenv($previous === false ? $setting : $setting.'='.$previous);
         unlink($path);

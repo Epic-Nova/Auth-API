@@ -116,19 +116,41 @@ final class DashboardSchemaPublication
                 if (self::identifier($item['resultPath'] ?? null, '/^[A-Za-z][A-Za-z0-9_]{0,63}$/D')) {
                     $action['resultPath'] = $item['resultPath'];
                 }
+                $panel = $item['accountPanel'] ?? null;
+                if (($item['kind'] ?? null) === 'detail' && ($contracts[$action['operation']]['method'] ?? null) === 'GET'
+                    && is_array($panel) && self::label($panel['description'] ?? null, 160)) {
+                    $action['accountPanel'] = ['description' => $panel['description']];
+                    if (($panel['selfService'] ?? null) === 'account-settings') {
+                        $action['accountPanel']['selfService'] = 'account-settings';
+                    }
+                }
                 if (is_array($item['columns'] ?? null) && array_is_list($item['columns']) && count($item['columns']) <= 12) {
                     foreach ($item['columns'] as $column) {
-                        if (is_array($column) && self::identifier($column['key'] ?? null, '/^[A-Za-z][A-Za-z0-9_]{0,63}$/D')
+                        if (is_array($column) && self::identifier($column['key'] ?? null, '/\A[A-Za-z][A-Za-z0-9_]{0,63}(?:\.[A-Za-z][A-Za-z0-9_]{0,63}){0,2}\z/')
                             && self::label($column['label'] ?? null)) {
                             $action['columns'][] = ['key' => $column['key'], 'label' => $column['label']];
                         }
                     }
                 }
                 $action += self::projectInteraction($item, $contracts[$item['operation']] ?? null);
+                if (($action['kind'] ?? null) === 'detail' && ($item['showInActions'] ?? null) === false) {
+                    $action['showInActions'] = false;
+                }
                 $actions[$action['operation']] = $action;
             }
             if ($actions !== []) {
-                $sections[$section['id']] = ['id' => $section['id'], 'label' => $section['label'], 'operations' => array_values($actions)];
+                $projected = ['id' => $section['id'], 'label' => $section['label'], 'operations' => array_values($actions)];
+                if (self::identifier($section['parent'] ?? null, '/^[a-z][a-z0-9-]{0,39}$/D') && $section['parent'] !== $section['id']) {
+                    $projected['parent'] = $section['parent'];
+                }
+                $help = $section['help'] ?? null;
+                if (is_array($help) && self::label($help['title'] ?? null)
+                    && is_array($help['paragraphs'] ?? null) && array_is_list($help['paragraphs'])
+                    && count($help['paragraphs']) >= 1 && count($help['paragraphs']) <= 6
+                    && array_all($help['paragraphs'], static fn (mixed $paragraph): bool => self::label($paragraph, 480))) {
+                    $projected['help'] = ['title' => $help['title'], 'paragraphs' => $help['paragraphs']];
+                }
+                $sections[$section['id']] = $projected;
             }
         }
 

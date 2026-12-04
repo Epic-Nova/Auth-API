@@ -40,6 +40,7 @@ beforeEach(function () {
             '2026_05_18_230616_create_attached_data_table.php',
             '2026_07_23_000004_add_endpoint_discovery_to_attachable_data.php',
             '2026_07_23_000006_add_application_endpoint_schema_attachable.php',
+            '2026_11_29_160000_create_published_auth_contracts.php',
         ],
         'RestrictionsConnection' => [
             '2026_05_18_230643_create_shards_table.php',
@@ -183,7 +184,7 @@ test('migration and repeated bootstrap seed foundations without changing prior g
     $entry = AttachedData::query()->sole();
     $publication = json_decode($entry->AttachedData, true, flags: JSON_THROW_ON_ERROR);
     expect($entry->AttachedOnIdentifier)->toBe($configured->getKey())
-        ->and($publication['operations'])->toBe(EndpointSchemaManifest::contracts())
+        ->and(app(EndpointSchemaPublication::class)->publishedSchema()['operations'])->toEqual(EndpointSchemaManifest::contracts())
         ->and($publication['dashboard']['sections'][0]['id'])->toBe('accounts')
         ->and(Permission::query()->findOrFail('AttachableData.Manage')->PermissionDescription)->toBe('Operator definition')
         ->and(Permission::query()->findOrFail('AttachableData.Manage')->bIsActive)->toBeFalse()
@@ -208,7 +209,7 @@ test('publishes external endpoint contracts on the configured Server Application
         ->and($record->AttachedOnIdentifier)->toBe($server->getKey())
         ->and($publication['application_id'])->toBe($server->getKey())
         ->and($publication['shard_id'])->toBe($server->ShardIdentifier)
-        ->and($publication['operations'])->toBe(EndpointSchemaManifest::contracts())
+        ->and(app(EndpointSchemaPublication::class)->publishedSchema()['operations'])->toEqual(EndpointSchemaManifest::contracts())
         ->and($server->attachedData()->count())->toBe(0);
 
     $this->getJson($path.'/shards.lookup')->assertOk()
@@ -271,9 +272,10 @@ test('declines altered publication bindings and blocks generic edits to the atta
     $server = endpointPublicationServer();
     $this->artisan('nova:publish-api-schema')->assertSuccessful();
     $attachment = AttachedData::query()->sole();
-    $payload = json_decode($attachment->AttachedData, true, flags: JSON_THROW_ON_ERROR);
-    $payload['operations']['shards.lookup']['path'] = '/api/v1/internal/other';
-    $attachment->update(['AttachedData' => json_encode($payload, JSON_THROW_ON_ERROR)]);
+    $invalid = EndpointSchemaManifest::contracts()['shards.lookup'];
+    $invalid['path'] = '/api/v1/internal/other';
+    DB::connection('AuthConnection')->table('PublishedAuthContracts')->where('Operation', 'shards.lookup')
+        ->update(['Contract' => json_encode($invalid, JSON_THROW_ON_ERROR)]);
     $catalog = '/api/v1/discovery/endpoints';
     $this->getJson($catalog.'/shards.lookup')->assertNotFound();
     $this->getJson($catalog.'/shards.list')->assertOk();
@@ -333,7 +335,7 @@ test('exports only the aliases authorized by the configured Shard and authentica
     $record = AttachedData::query()->sole();
     $data = json_decode($record->AttachedData, true, flags: JSON_THROW_ON_ERROR);
     expect($data['route_prefix'])->toBe('auth')
-        ->and($data['operations']['shards.list']['path'])->toBe('/api/v1/shards/list');
+        ->and(app(EndpointSchemaPublication::class)->publishedSchema()['operations']['shards.list']['path'])->toBe('/api/v1/shards/list');
     $data['route_prefix'] = 'foreign';
     $record->update(['AttachedData' => json_encode($data, JSON_THROW_ON_ERROR)]);
     $this->getJson($path)->assertOk()->assertJsonPath('pagination.total', 0);
@@ -430,4 +432,54 @@ test('binds forwarded operations to Laravel actions and keeps the endpoint autho
     $this->withHeader($header, 'server-login.profile')->withToken('workload')
         ->getJson('/api/v1/server-login/profile/'.$server->ShardIdentifier)->assertOk()
         ->assertHeader($header, 'server-login.profile')->assertJsonPath('route_prefix', 'auth');
+});
+
+test('resolves a single protected contract with more than 256 indexed entries', function () {
+    $server = endpointPublicationServer();
+    $server->forceFill(['PublicRoutePrefix' => 'auth'])->save();
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $published = EndpointSchemaManifest::contracts();
+    $fixture = $published['shards.list'];
+    for ($index = 0; $index < 270; $index++) {
+        $published['fixture.read-'.$index] = [...$fixture, 'path' => '/api/v1/test-fixtures/'.$index];
+    }
+
+    // Exercise the storage layout without adding fixture routes to the production manifest.
+    DB::connection('AuthConnection')->transaction(function () use ($server, $published): void {
+        (new ReflectionMethod(EndpointSchemaPublication::class, 'writeIndexed'))
+            ->invoke(app(EndpointSchemaPublication::class), $server, 'auth', $published, null);
+    });
+
+    expect(DB::connection('AuthConnection')->table('PublishedAuthContracts')->count())->toBe(count($published));
+    $path = '/api/v1/discovery/endpoints/resolve?';
+    $protected = $path.http_build_query(['method' => 'GET', 'path' => '/api/v1/accounts/list']);
+    $this->getJson($protected)->assertUnauthorized();
+    $this->mock(BearerTokenService::class)->shouldReceive('resolvePayloadFromBearer')->with('resolver-fixture')
+        ->andReturn(['jti' => 'resolver-fixture']);
+
+    $connection = DB::connection('AuthConnection');
+    $connection->enableQueryLog();
+    try {
+        $this->withToken('resolver-fixture')->getJson($protected)->assertOk()
+            ->assertJsonPath('forward_bearer', true)->assertJsonPath('data.operation', 'accounts.list');
+        $reads = collect($connection->getQueryLog())->filter(fn (array $read): bool => str_contains($read['query'], 'PublishedAuthContracts'));
+        expect($reads)->toHaveCount(1)
+            ->and(strtolower($reads->first()['query']))->toContain('routehash', 'limit 1');
+    } finally {
+        $connection->disableQueryLog();
+    }
+
+    $this->withoutToken()->getJson($path.http_build_query(['method' => 'GET', 'path' => '/api/v1/shards/infra.auth-api']))
+        ->assertOk()->assertJsonPath('forward_bearer', false)->assertJsonPath('data.operation', 'shards.show');
+    $this->getJson($path.http_build_query(['method' => 'GET', 'path' => '/api/v1/test-fixtures/269']))->assertNotFound();
+});
+
+test('publishes the server profile parent and the shard help content with the dashboard', function () {
+    endpointPublicationServer();
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    $sections = collect(app(EndpointSchemaPublication::class)->publishedSchema()['dashboard']['sections'])->keyBy('id');
+    expect($sections['server-profiles']['parent'])->toBe('shards')
+        ->and($sections['server-profiles']['label'])->toBe('Server Shard Profiles')
+        ->and($sections['shards']['help']['paragraphs'])->toHaveCount(3)
+        ->and($sections['shards']['help']['title'])->toBe('Shard profiles and server shard profiles');
 });

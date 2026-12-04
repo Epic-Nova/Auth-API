@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\DB;
 beforeEach(function () {
     config([
         'database.default' => 'RestrictionsConnection',
+        'database.connections.AuthConnection' => ['driver' => 'sqlite', 'database' => ':memory:'],
+        'infrastructure.auth_identity_uuid' => null,
         'database.connections.RestrictionsConnection' => [
             'driver' => 'sqlite',
             'database' => ':memory:',
@@ -117,4 +119,23 @@ test('permissions retain their validated scope and parent metadata', function ()
     $this->deleteJson('/api/v1/authorisation/delete-permission', ['permission_identifier' => $child])->assertOk();
 
     expect(Permission::query()->find($child))->toBeNull();
+});
+
+test('reads and updates a role’s direct relationships with existing administrative access', function () {
+    $role = Role::query()->create(['RoleIdentifier' => 'test.relationships']);
+    $permission = Permission::query()->create(['PermissionIdentifier' => 'test.use', 'bIsActive' => true]);
+    $shard = Shard::query()->create(['ShardIdentifier' => 'test.shard', 'ShardPublicKey' => 'fixture']);
+    $path = '/api/v1/authorisation/'.$role->getKey();
+
+    $this->withToken('account')->patchJson($path, ['permission_identifiers' => [$permission->getKey()]])->assertForbidden();
+    $this->withToken('admin')->patchJson($path, [
+        'permission_identifiers' => [$permission->getKey()],
+        'shard_identifiers' => [$shard->getKey()],
+    ])->assertOk()->assertJsonPath('role.permission_identifiers', ['test.use']);
+    $this->patchJson($path, ['permission_identifiers' => ['missing'], 'shard_identifiers' => []])
+        ->assertUnprocessable()->assertJsonValidationErrors('permission_identifiers');
+    $this->getJson($path)->assertOk()->assertJsonPath('role.permission_identifiers', ['test.use'])
+        ->assertJsonPath('role.shard_identifiers', ['test.shard']);
+    $this->patchJson($path, ['permission_identifiers' => []])->assertOk()
+        ->assertJsonPath('role.permission_identifiers', [])->assertJsonPath('role.shard_identifiers', ['test.shard']);
 });

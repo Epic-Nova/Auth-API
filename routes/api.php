@@ -23,8 +23,10 @@ use App\Http\Controllers\v1\HostedProviderCredentialController;
 use App\Http\Controllers\v1\HostedProviderWorkloadLeaseController;
 use App\Http\Controllers\v1\InternalDeploymentAccessController;
 use App\Http\Controllers\v1\NetworkApplicationController;
+use App\Http\Controllers\v1\NetworkServerProfileController;
 use App\Http\Controllers\v1\NativeDeviceLoginController;
 use App\Http\Controllers\v1\NativeDeviceSessionApprovalController;
+use App\Http\Controllers\v1\OAuthClientManagementController;
 use App\Http\Controllers\v1\OAuthController;
 use App\Http\Controllers\v1\ProfileController;
 use App\Http\Controllers\v1\ServerLoginController;
@@ -57,6 +59,17 @@ Route::get('/v1/network-admin/applications', [NetworkApplicationController::clas
 Route::match(['GET', 'PUT'], '/v1/network-admin/applications/{application}/scaling', [NetworkApplicationController::class, 'scaling'])
     ->whereUuid('application')
     ->middleware(['throttle:60,1,owned-scaling', 'auth.bearer']);
+
+Route::middleware(['throttle:60,1,owned-server-profiles', 'auth.bearer'])->prefix('/v1/network-admin/server-profiles')->group(function (): void {
+    Route::get('/', [NetworkServerProfileController::class, 'index']);
+    Route::post('/', [NetworkServerProfileController::class, 'store']);
+    Route::post('/hosted', [NetworkServerProfileController::class, 'createHosted']);
+    Route::get('/{application}', [NetworkServerProfileController::class, 'show'])->whereUuid('application');
+    Route::patch('/{application}', [NetworkServerProfileController::class, 'update'])->whereUuid('application');
+    Route::get('/{application}/attachments', [NetworkServerProfileController::class, 'attachments'])->whereUuid('application');
+    Route::get('/{application}/temporary-attachments', [NetworkServerProfileController::class, 'attachments'])->whereUuid('application')
+        ->name('network-admin.server-profiles.temporary');
+});
 
 Route::get('/v1/authentication/bootstrap', [AuthenticationBootstrapController::class, 'show'])
     ->middleware('throttle:60,1,nova-auth-bootstrap');
@@ -103,6 +116,7 @@ Route::prefix('v1/account/settings')->controller(AccountSettingsController::clas
 Route::prefix('v1/discovery/endpoints')->controller(EndpointDiscoveryController::class)
     ->middleware('throttle:60,1,endpoint-discovery')->group(function (): void {
         Route::get('/', 'index')->name('discovery.endpoints.index');
+        Route::get('/resolve', 'resolve')->name('discovery.endpoints.resolve');
         Route::get('/{operation}', 'show')
             ->where('operation', '[a-z][a-z0-9-]{0,31}(?:\.[a-z][a-z0-9-]{0,31}){1,4}')
             ->name('discovery.endpoints.show');
@@ -183,6 +197,15 @@ Route::prefix('v1/authentication')->controller(AuthenticationController::class)-
         });
     });
 });
+
+Route::prefix('v1/oauth-management/clients')->controller(OAuthClientManagementController::class)
+    ->middleware(['auth.bearer', 'throttle:60,1,oauth-management'])->group(function (): void {
+        Route::get('/', 'index');
+        Route::post('/', 'store');
+        Route::get('/{client}', 'show')->whereUuid('client');
+        Route::patch('/{client}', 'update')->whereUuid('client');
+        Route::delete('/{client}', 'destroy')->whereUuid('client');
+    });
 
 Route::prefix('v1/oauth')->controller(OAuthController::class)->group(function (): void {
     Route::get('/', 'index');

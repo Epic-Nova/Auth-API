@@ -61,6 +61,15 @@ class AuthenticationChallengeController extends Controller
     public function exchange(ExchangeAuthenticationCodeRequest $request): JsonResponse
     {
         $validated = $request->validated();
+        if ($validated['grant_type'] !== 'authorization_code') {
+            $result = $this->challengeService->renewPortalAccess(
+                $validated['refresh_token'], $validated['client_id'], $validated['client_secret'],
+                $validated['grant_type'] === 'portal_revoke',
+            );
+
+            return response()->json($result['body'], $result['status'], $result['headers']);
+        }
+
         $result = $this->challengeService->exchange(
             $validated['code'],
             $validated['client_id'],

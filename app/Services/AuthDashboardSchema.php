@@ -16,10 +16,43 @@ final class AuthDashboardSchema
             self::scopes(),
             self::permissions(),
             self::shards(),
+            self::serverProfiles(),
+            self::oauthManagement(),
             self::providers(),
             self::approvals(),
             self::attachableData(),
         ]];
+    }
+
+    private static function oauthManagement(): array
+    {
+        $id = ['client' => 'client_id'];
+        $fields = [
+            self::field('name', 'Client name'),
+            self::field('scopes', 'Allowed scopes'),
+            self::field('audiences', 'Allowed audiences'),
+            self::field('ttl_seconds', 'Token lifetime in seconds'),
+            self::field('client_secret', 'Client secret (32–72 characters)'),
+        ];
+
+        return self::section('oauth-management', 'OAuth Management', [
+            self::list('oauth-management.clients.list', 'OAuth clients', 'data', [
+                'name' => 'Client', 'client_id' => 'Client ID', 'active' => 'Active',
+            ]),
+            self::action('oauth-management.clients.show', 'Client details', 'detail', $id, 'client') + [
+                'showInActions' => false,
+                'columns' => [
+                    ['key' => 'scopes', 'label' => 'Allowed scopes'],
+                    ['key' => 'audiences', 'label' => 'Allowed audiences'],
+                    ['key' => 'ttl_seconds', 'label' => 'Token lifetime in seconds'],
+                ],
+            ],
+            self::action('oauth-management.clients.create', 'Create client', 'create', [], 'client', $fields),
+            self::action('oauth-management.clients.update', 'Edit client', 'update', $id, 'client', [
+                ...$fields, self::field('active', 'Active'),
+            ]),
+            self::action('oauth-management.clients.delete', 'Delete client', 'remove', $id),
+        ]);
     }
 
     private static function accounts(): array
@@ -42,8 +75,18 @@ final class AuthDashboardSchema
             self::action('bans.list', 'View account bans', 'detail', ['authenticatable_identifier' => 'Identifier'], 'bans'),
             self::action('profiles.list', 'View profiles', 'detail', $account, 'profiles'),
             self::action('profiles.create', 'Create profile', 'create', $account, 'profile', self::profileFields()),
-            self::action('authentication-providers.attachments.list', 'View linked providers', 'detail',
-                ['authenticatable_identifier' => 'Identifier'], 'attached_providers'),
+            self::action('authentication-providers.attachments.list', 'Sign-in methods', 'detail',
+                ['authenticatable_identifier' => 'Identifier'], 'attached_providers') + [
+                    'accountPanel' => [
+                        'description' => 'The account owner can enroll and manage sign-in methods in their Nova ID account settings.',
+                        'selfService' => 'account-settings',
+                    ],
+                    'columns' => [
+                        ['key' => 'authentication_provider.ProviderFriendlyIdentifier', 'label' => 'Provider'],
+                        ['key' => 'ProviderState', 'label' => 'Enrollment status'],
+                        ['key' => 'bIsPrimary', 'label' => 'Primary'],
+                    ],
+                ],
             self::action('accounts.notes.list', 'View account notes', 'detail', $account, 'notes'),
             self::action('accounts.notes.create', 'Add account note', 'create', $account, 'note', [self::field('note', 'Note', 'textarea')]),
             self::action('accounts.notes.lookup', 'Find account note', 'detail', ['note_identifier' => 'AccountNoteIdentifier'], 'note'),
@@ -105,10 +148,20 @@ final class AuthDashboardSchema
 
         return self::section('roles', 'Roles', [
             self::list('authorisation.roles.list', 'Roles', 'roles', ['RoleIdentifier' => 'Role', 'ParentRoleIdentifier' => 'Parent role']),
-            self::action('authorisation.roles.show', 'Role and relationships', 'detail', $id, 'role'),
-            self::action('authorisation.roles.lookup', 'Find role', 'detail', ['role_identifier' => 'RoleIdentifier'], 'role'),
+            self::action('authorisation.roles.show', 'Role and relationships', 'detail', $id, 'role') + ['showInActions' => false, 'columns' => [
+                ['key' => 'permission_identifiers', 'label' => 'Permissions'],
+                ['key' => 'scope_identifiers', 'label' => 'Scopes'],
+                ['key' => 'shard_identifiers', 'label' => 'Shards'],
+                ['key' => 'permission_collection_identifiers', 'label' => 'Permission collections'],
+            ]],
             self::action('authorisation.roles.create', 'Create role', 'create', [], 'role'),
-            self::action('authorisation.roles.update', 'Edit parent role', 'update', $id, 'role'),
+            self::action('authorisation.roles.update', 'Edit role and relationships', 'update', $id, 'role', [
+                self::field('parent_role_identifier', 'Parent role'),
+                self::field('permission_identifiers', 'Permission IDs'),
+                self::field('scope_identifiers', 'Scope IDs'),
+                self::field('shard_identifiers', 'Shard IDs'),
+                self::field('permission_collection_identifiers', 'Permission collection IDs'),
+            ]),
             self::action('authorisation.roles.delete', 'Delete role', 'remove', $id),
         ]);
     }
@@ -157,7 +210,72 @@ final class AuthDashboardSchema
             self::action('shards.create', 'Create shard', 'create', [], 'shard', $fields),
             self::action('shards.update', 'Edit shard', 'update', $id, 'shard', $fields),
             self::action('shards.delete', 'Delete unbound shard', 'remove', $id),
-        ]);
+        ]) + ['help' => [
+            'title' => 'Shard profiles and server shard profiles',
+            'paragraphs' => [
+                'A shard profile is a record in the Auth API. It describes a shard and its settings, such as its identifier and whether it is active. A shard can exist without a hosted service.',
+                'A server shard profile is a shard linked to an Application identity. It contains settings for a hosted service, such as VPN access, RabbitMQ and scaling. Multiple instances of that service can share the same profile.',
+                'Use the upper list to manage shard records. Use Server Shard Profiles below to configure hosted services and see their published instances.',
+            ],
+        ]];
+    }
+
+    private static function serverProfiles(): array
+    {
+        $application = ['application' => 'application_id'];
+        $settings = [
+            self::field('description', 'Description', 'textarea'),
+            self::field('public_key', 'PEM public key', 'textarea'),
+            self::field('active', 'Active'),
+            self::field('api', 'API profile'),
+            self::field('inherit_parent', 'Inherit parent shard'),
+            self::field('vpn_access', 'VPN access', 'select', [
+                ['value' => 'private', 'label' => 'Private network'],
+                ['value' => 'public', 'label' => 'Public network'],
+                ['value' => 'both', 'label' => 'Both networks'],
+            ]),
+            self::field('vpn_memberships', 'VPN memberships'),
+            self::field('rabbit_public_inbox', 'RabbitMQ public inbox'),
+            self::field('rabbit_private_queue', 'RabbitMQ private queue'),
+        ];
+        $attached = ['AttachedOnIdentifier' => 'AttachedOnIdentifier', 'AttachedOn' => 'AttachedOn', 'AttachedDataType' => 'AttachedDataType'];
+        $temporary = ['TemporarilyAttachedDataIdentifier' => 'TemporarilyAttachedDataIdentifier'];
+        $columns = static fn (array $labels): array => ['columns' => array_map(
+            static fn (string $key, string $label): array => ['key' => $key, 'label' => $label], array_keys($labels), array_values($labels))];
+
+        return self::section('server-profiles', 'Server Shard Profiles', [
+            self::list('network-admin.server-profiles.list', 'Server profiles', 'data', [
+                'label' => 'Server profile', 'application_id' => 'Application ID', 'service' => 'Service', 'active' => 'Active',
+            ]),
+            self::action('network-admin.server-profiles.show', 'Server profile settings', 'detail', $application, 'profile') + $columns([
+                'description' => 'Description', 'public_key' => 'PEM public key', 'api' => 'API profile',
+                'inherit_parent' => 'Inherit parent shard', 'vpn_access' => 'VPN access', 'vpn_memberships' => 'VPN memberships',
+                'rabbit_public_inbox' => 'RabbitMQ public inbox', 'rabbit_private_queue' => 'RabbitMQ private queue',
+                'route_prefix' => 'Public route', 'package_registry' => 'Package registry',
+                'scaling' => 'Scaling policy', 'bootstrap' => 'Bootstrap settings',
+            ]),
+            self::action('network-admin.server-profiles.create', 'Create server profile', 'create', [], 'profile', [
+                self::field('application_id', 'Owned Application ID'), self::field('shard_id', 'New Shard identifier'), ...$settings,
+            ]),
+            self::action('network-admin.server-profiles.create-hosted', 'Create profile for service', 'create', ['service' => 'unconfigured_service'], 'profile', [
+                self::field('shard_id', 'New Shard identifier'), ...$settings,
+            ]),
+            self::action('network-admin.server-profiles.update', 'Edit server profile', 'update', $application, 'profile', $settings),
+            self::action('network-admin.server-profiles.attachments', 'Attached Data', 'detail', $application, 'data') + $columns([
+                'AttachedDataType' => 'Data type', 'AttachedData' => 'Value', 'bIsPrimary' => 'Primary',
+            ]),
+            self::action('network-admin.server-profiles.temporary', 'Temporary Attached Data', 'detail', $application, 'data') + $columns([
+                'AttachedDataType' => 'Data type', 'TemporarilyAttachedData' => 'Value', 'ExpiresAt' => 'Expires',
+            ]),
+            self::action('attachable-data.values.attach', 'Edit attached value', 'action', $attached, 'attached_data', [
+                self::field('AttachedData', 'Value', 'textarea'), self::field('bIsPrimary', 'Primary value'),
+            ]),
+            self::action('attachable-data.values.detach', 'Detach value', 'remove', $attached),
+            self::action('attachable-data.temporary.update', 'Edit temporary value', 'update', $temporary, 'temporary_attached_data', [
+                self::field('TemporarilyAttachedData', 'Value', 'textarea'), self::field('ExpiresAt', 'Expires', 'datetime'),
+            ]),
+            self::action('attachable-data.temporary.detach', 'Detach temporary value', 'remove', $temporary),
+        ]) + ['parent' => 'shards'];
     }
 
     private static function providers(): array

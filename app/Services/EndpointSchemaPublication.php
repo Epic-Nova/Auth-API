@@ -16,9 +16,34 @@ final class EndpointSchemaPublication
     private const int LIMIT = 262144;
 
     /** @return array{route_prefix: string|null, operations: array<string, array<string, mixed>>, dashboard?: array}|array{}|null */
-    public function publishedSchema(): ?array
+    public function publishedSchema(bool $loadContracts = true): ?array
     {
-        return $this->readPublication($this->configuredServer());
+        return DB::connection('AuthConnection')->transaction(fn () => $this->readPublication($this->configuredServer(), loadContracts: $loadContracts));
+    }
+
+    public function indexedContract(?string $operation = null, ?string $method = null, ?string $path = null): ?array
+    {
+        return DB::connection('AuthConnection')->transaction(function () use ($operation, $method, $path): ?array {
+            $server = $this->configuredServer();
+            if ($server === null) {
+                return null;
+            }
+            $schema = $this->readPublication($server, loadContracts: false);
+            if (! isset($schema['generation'])) {
+                return null;
+            }
+            $query = DB::connection('AuthConnection')->table('PublishedAuthContracts')
+                ->where('ApplicationIdentifier', $server->getKey())->where('Generation', $schema['generation']);
+            $row = $operation !== null
+                ? $query->where('Operation', $operation)->first()
+                : $query->where('RouteHash', hash('sha256', $method.' '.$path))->first();
+            if ($row === null) {
+                return null;
+            }
+            $contract = json_decode($row->Contract, true, 12);
+
+            return is_array($contract) ? ['operation' => $row->Operation, 'contract' => $contract, 'route_prefix' => $schema['route_prefix']] : null;
+        });
     }
 
     public function cdnDashboard(): ?array
@@ -96,7 +121,7 @@ final class EndpointSchemaPublication
         });
     }
 
-    private function readPublication(?Server $server, ?array $actions = null): ?array
+    private function readPublication(?Server $server, ?array $actions = null, bool $loadContracts = true): ?array
     {
         if ($server === null || ! $server->authenticatable()->exists()) {
             return null;
@@ -119,16 +144,31 @@ final class EndpointSchemaPublication
 
         $value = $attachment->AttachedData;
         $publication = is_string($value) && strlen($value) <= self::LIMIT ? json_decode($value, true, 12) : null;
-        if (! is_array($publication) || ($publication['schema_version'] ?? null) !== 1
+        if (! is_array($publication) || ! in_array($publication['schema_version'] ?? null, [1, 2], true)
             || ($publication['application_id'] ?? null) !== $server->getKey()
             || ($publication['shard_id'] ?? null) !== $server->ShardIdentifier
             || ($publication['route_prefix'] ?? null) !== $prefix
-            || ! is_array($publication['operations'] ?? null) || count($publication['operations']) > 256) {
+            || ($publication['schema_version'] === 1 && ! is_array($publication['operations'] ?? null))) {
             return [];
         }
 
-        $result = ['route_prefix' => $prefix, 'operations' => $publication['operations']];
-        $dashboard = DashboardSchemaPublication::project($publication['dashboard'] ?? null, $actions ?? array_keys($publication['operations']));
+        $operations = $publication['operations'] ?? [];
+        $result = ['route_prefix' => $prefix];
+        if ($publication['schema_version'] === 2) {
+            $generation = $publication['generation'] ?? null;
+            if (! is_string($generation) || ! Str::isUuid($generation) || $actions !== null) {
+                return [];
+            }
+            $result['generation'] = $generation;
+            if (! $loadContracts) {
+                return $result;
+            }
+            $operations = DB::connection('AuthConnection')->table('PublishedAuthContracts')
+                ->where('ApplicationIdentifier', $server->getKey())->where('Generation', $generation)
+                ->pluck('Contract', 'Operation')->map(fn (string $value) => json_decode($value, true, 12))->all();
+        }
+        $result['operations'] = $operations;
+        $dashboard = DashboardSchemaPublication::project($publication['dashboard'] ?? null, $actions ?? array_keys($operations));
         if ($dashboard !== null) {
             $result['dashboard'] = $dashboard;
         }
@@ -167,7 +207,7 @@ final class EndpointSchemaPublication
                     throw new DomainException('The configured Auth API identity is not an active Application.');
                 }
                 $this->lockDefinition();
-                $this->write($server, $prefix, $definitions,
+                $this->writeIndexed($server, $prefix, $definitions,
                     DashboardSchemaPublication::project(DashboardSchemaPublication::auth(), array_keys($definitions)));
 
                 return count($definitions);
@@ -185,10 +225,30 @@ final class EndpointSchemaPublication
         }
     }
 
-    private function write(Server $server, ?string $prefix, array $operations, ?array $dashboard): void
+    private function writeIndexed(Server $server, ?string $prefix, array $operations, ?array $dashboard): void
+    {
+        $generation = (string) Str::uuid();
+        $table = DB::connection('AuthConnection')->table('PublishedAuthContracts');
+        $table->where('ApplicationIdentifier', $server->getKey())->delete();
+        foreach (array_chunk($operations, 50, preserve_keys: true) as $contracts) {
+            $rows = [];
+            foreach ($contracts as $operation => $contract) {
+                $rows[] = [
+                    'ApplicationIdentifier' => $server->getKey(), 'Generation' => $generation,
+                    'Operation' => $operation, 'RouteHash' => hash('sha256', $contract['method'].' '.$contract['path']),
+                    'Contract' => json_encode($contract, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                ];
+            }
+            $table->insert($rows);
+        }
+        $this->write($server, $prefix, [], $dashboard, $generation);
+    }
+
+    private function write(Server $server, ?string $prefix, array $operations, ?array $dashboard, ?string $generation = null): void
     {
         $payload = json_encode([
-            'schema_version' => 1,
+            'schema_version' => $generation === null ? 1 : 2,
+            'generation' => $generation,
             'application_id' => $server->getKey(),
             'shard_id' => $server->ShardIdentifier,
             'route_prefix' => $prefix,

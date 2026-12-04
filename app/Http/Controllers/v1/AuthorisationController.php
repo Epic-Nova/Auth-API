@@ -12,6 +12,7 @@ use App\Services\BearerTokenService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -22,6 +23,13 @@ class AuthorisationController extends Controller
     private const string ADMIN_ROLE = 'com.epicnova.roles.admin';
 
     private const string IDENTIFIER_RULE = 'regex:/\A[A-Za-z0-9][A-Za-z0-9._:-]{0,254}\z/';
+
+    private const array ROLE_RELATIONSHIPS = [
+        'permission_identifiers' => ['permissions', 'RolePermissionReferenceIdentifier'],
+        'scope_identifiers' => ['scopes', 'RoleScopeReferenceIdentifier'],
+        'shard_identifiers' => ['shards', 'RoleShardReferenceIdentifier'],
+        'permission_collection_identifiers' => ['permissionCollections', 'RolePermissionCollectionReferenceIdentifier'],
+    ];
 
     public function __construct(private readonly BearerTokenService $bearerTokenService) {}
 
@@ -91,10 +99,7 @@ class AuthorisationController extends Controller
      */
     public function show(string $id): JsonResponse
     {
-        $role = Role::query()
-            ->with(['permissions', 'scopes', 'shards'])
-            ->where('RoleIdentifier', $id)
-            ->first();
+        $role = Role::query()->find($id);
 
         if (! $role) {
             return response()->json(['error' => 'Role not found'], 404);
@@ -102,7 +107,7 @@ class AuthorisationController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'role' => $role,
+            'role' => $this->roleDetails($role),
         ]);
     }
 
@@ -135,9 +140,14 @@ class AuthorisationController extends Controller
     {
         $this->authorizeWrite($request, 'PUT', 'PATCH');
         $id ??= $request->validate(['role_identifier' => ['required', 'string', 'max:255']])['role_identifier'];
-        $validated = $request->validate([
+        $rules = [
             'parent_role_identifier' => ['sometimes', 'nullable', 'string', 'max:255', Rule::exists(Role::class, 'RoleIdentifier')],
-        ]);
+        ];
+        foreach (self::ROLE_RELATIONSHIPS as $field => $relationship) {
+            $rules[$field] = ['sometimes', 'array', 'list', 'max:500'];
+            $rules[$field.'.*'] = ['required', 'string', self::IDENTIFIER_RULE, 'distinct:strict'];
+        }
+        $validated = $request->validate($rules);
 
         $role = Role::query()->find($id);
 
@@ -145,21 +155,37 @@ class AuthorisationController extends Controller
             return response()->json(['error' => 'Role not found'], 404);
         }
 
-        if (array_key_exists('parent_role_identifier', $validated)) {
-            $role = $role->getConnection()->transaction(function () use ($role, $validated): Role {
-                $role = Role::query()->lockForUpdate()->findOrFail($role->getKey());
+        $details = $role->getConnection()->transaction(function () use ($role, $validated): array {
+            $role = Role::query()->lockForUpdate()->findOrFail($role->getKey());
+            if (array_key_exists('parent_role_identifier', $validated)) {
                 $parent = $validated['parent_role_identifier'];
                 $this->validateParentAssignment($role, 'ParentRoleIdentifier', 'parent_role_identifier', $parent);
                 $role->update(['ParentRoleIdentifier' => $parent]);
+            }
 
-                return $role;
-            }, 3);
-        }
+            foreach (self::ROLE_RELATIONSHIPS as $field => [$relationship, $reference]) {
+                if (! array_key_exists($field, $validated)) {
+                    continue;
+                }
+                $relation = $role->{$relationship}();
+                $related = $relation->getRelated();
+                $ids = $validated[$field];
+                $canonical = $related->newQuery()->whereKey($ids)->pluck($related->getKeyName())->all();
+                if (array_diff($ids, $canonical) !== []) {
+                    throw ValidationException::withMessages([$field => 'Every identifier must match an existing record.']);
+                }
+                $current = array_fill_keys($relation->allRelatedIds()->all(), true);
+                $links = [];
+                foreach ($ids as $identifier) {
+                    $links[$identifier] = isset($current[$identifier]) ? [] : [$reference => (string) Str::ulid()];
+                }
+                $relation->sync($links);
+            }
 
-        return response()->json([
-            'status' => 'updated',
-            'role' => $role,
-        ]);
+            return $this->roleDetails($role);
+        }, 3);
+
+        return response()->json(['status' => 'updated', 'role' => $details]);
     }
 
     /**
@@ -470,6 +496,17 @@ class AuthorisationController extends Controller
         $permission->delete();
 
         return response()->json(['status' => 'deleted']);
+    }
+
+    private function roleDetails(Role $role): array
+    {
+        $role->load(array_column(self::ROLE_RELATIONSHIPS, 0));
+        $details = $role->toArray() + ['parent_role_identifier' => $role->ParentRoleIdentifier];
+        foreach (self::ROLE_RELATIONSHIPS as $field => [$relationship]) {
+            $details[$field] = $role->{$relationship}->modelKeys();
+        }
+
+        return $details;
     }
 
     private function authorizeWrite(Request $request, string ...$methods): void

@@ -22,7 +22,15 @@ final class EndpointDiscoveryCatalog
     /** @return list<array<string, mixed>> */
     public function endpoints(?string $operation = null, bool $authenticated = false, bool $allowCompatibility = true): array
     {
-        $schema = $this->publication->publishedSchema();
+        if ($operation !== null && ($indexed = $this->publication->indexedContract(operation: $operation)) !== null) {
+            $contract = $indexed['contract'];
+            if ($contract !== (EndpointSchemaManifest::contracts()[$operation] ?? null) || (! $authenticated && ! $contract['public'])) {
+                return [];
+            }
+
+            return [$this->externalContract($operation, $contract, $indexed["route_prefix"])];
+        }
+        $schema = $this->publication->publishedSchema(loadContracts: $operation === null);
         if ($schema === null) {
             return $allowCompatibility ? $this->compatibilityEndpoints($operation) : [];
         }
@@ -58,11 +66,35 @@ final class EndpointDiscoveryCatalog
             return null;
         }
 
-        $schema = $this->publication->publishedSchema();
+        $indexed = $this->publication->indexedContract(operation: $operation);
+        if ($indexed !== null) {
+            return $indexed['route_prefix'] !== null && $indexed['contract'] === $approved ? $approved : null;
+        }
+        $schema = $this->publication->publishedSchema(loadContracts: $operation === null);
 
         return ($schema['route_prefix'] ?? null) !== null && ($schema['operations'][$operation] ?? null) === $approved
             ? $approved
             : null;
+    }
+
+    public function routeContract(string $method, string $route): ?array
+    {
+        $entry = $this->publication->indexedContract(method: $method, path: $route);
+        if (($entry['route_prefix'] ?? null) !== 'auth' || $entry['contract'] !== (EndpointSchemaManifest::contracts()[$entry['operation']] ?? null)) {
+            return null;
+        }
+
+        return $entry;
+    }
+
+    public function externalContract(string $operation, array $contract, ?string $prefix = 'auth'): array
+    {
+        unset($contract['public']);
+        if ($prefix !== null) {
+            $contract['path'] = '/api/'.$prefix.substr($contract['path'], strlen('/api'));
+        }
+
+        return ['operation' => $operation] + $contract;
     }
 
     /** @return list<array<string, mixed>> */

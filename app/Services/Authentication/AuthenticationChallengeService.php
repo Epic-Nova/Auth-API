@@ -275,10 +275,19 @@ class AuthenticationChallengeService
                     }
                 }
 
+                if ($includePortalAccess) {
+                    $grant['portal_access'] = $portalAccess->issue($authenticatable, $client, $profile);
+                    $refresh = $this->randomToken();
+                    $expires = now()->addHours(8);
+                    $authorization['expires_at'] = $expires->timestamp;
+                    Cache::put($this->portalRefreshKey($refresh), $authorization, $expires);
+                    $grant['portal_refresh'] = ['refresh_token' => $refresh, 'expires_in' => 28800];
+                }
+
                 return $this->result(200, [
                     'response_mode' => 'identity_only',
                     'identity' => $identity,
-                ] + ($includePortalAccess ? ['portal_access' => $portalAccess->issue($authenticatable, $client, $profile)] : []) + $grant);
+                ] + $grant);
             });
         } catch (LockTimeoutException|\LogicException) {
             return $this->failure(400, 'auth.invalid_authorization_code');
@@ -757,6 +766,52 @@ class AuthenticationChallengeService
     private function challengeLockKey(string $challengeId): string
     {
         return 'authentication-challenge-lock:'.hash('sha256', $challengeId);
+    }
+
+    public function renewPortalAccess(#[\SensitiveParameter] string $refresh, string $clientId, #[\SensitiveParameter] string $clientSecret, bool $revoke): array
+    {
+        $portal = app(PortalAccountAccess::class);
+        $client = OAuthClient::query()->find($clientId);
+        if ($client === null || ! $portal->allows($client) || ! Hash::check($clientSecret, $client->ClientSecretHash)) {
+            return $this->failure(401, 'auth.invalid_client');
+        }
+
+        $key = $this->portalRefreshKey($refresh);
+        try {
+            return Cache::lock($key.':lock', 5)->block(2, function () use ($key, $client, $portal, $revoke): array {
+                $state = Cache::get($key);
+                if (! is_array($state) || ($state['client_id'] ?? null) !== $client->getKey()
+                    || ($state['expires_at'] ?? 0) <= now()->timestamp) {
+                    return $this->failure(401, 'auth.invalid_credentials');
+                }
+                if ($revoke) {
+                    Cache::forget($key);
+
+                    return $this->result(200, ['revoked' => true]);
+                }
+
+                $subject = $state['authenticatable_identifier'];
+                $account = $this->activeAccount($subject);
+                $profileId = $state['profile_id'] ?? null;
+                $profile = $profileId === null ? null : $this->profiles->find($subject, $profileId);
+                if (! $account || ! $this->credentialIsCurrent($state) || ! $this->secondFactorIsCurrent($state)
+                    || ($profileId === null ? $this->profiles->hasEligibleProfiles($subject) : $profile === null)
+                    || $this->identityPayload($account, $profile) === null) {
+                    Cache::forget($key);
+
+                    return $this->failure(401, 'auth.invalid_credentials');
+                }
+
+                return $this->result(200, ['portal_access' => $portal->issue($account, $client, $profile)]);
+            });
+        } catch (LockTimeoutException) {
+            return $this->failure(503, 'auth.provider_unavailable');
+        }
+    }
+
+    private function portalRefreshKey(string $refresh): string
+    {
+        return 'nova:portal-refresh:'.hash('sha256', $refresh);
     }
 
     private function codeKey(string $codeHash): string

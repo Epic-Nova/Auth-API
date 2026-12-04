@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Authentication\Account;
+use App\Models\Authentication\AttachableData;
 use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\IssuedToken;
 use App\Models\Authentication\Server;
@@ -28,6 +29,8 @@ beforeEach(function () {
             '2026_05_18_230606_create_authenticatable_table.php',
             '2026_05_18_230608_create_accounts_table.php',
             '2026_05_18_230621_create_issued_tokens_table.php',
+            '2026_07_23_000001_create_oauth_clients_table.php',
+            '2026_07_23_000003_add_application_identity_to_oauth_clients_table.php',
             '2026_07_23_000005_add_application_owner_to_authenticatable.php',
         ],
         'RestrictionsConnection' => [
@@ -36,6 +39,7 @@ beforeEach(function () {
             '2026_05_18_230653_create_authenticatable_role_references_table.php',
             '2026_05_18_230657_create_banned_authenticatable_table.php',
             '2026_05_18_230658_create_banned_authenticatable_banned_in_table.php',
+            '2026_11_29_000003_add_network_delivery_to_shards.php',
         ],
     ] as $connection => $files) {
         DB::purge($connection);
@@ -186,7 +190,6 @@ test('registers a private Package Registry with only registry S3 vault access', 
                     (require $file)->up();
                 }
             }
-            (require database_path('migrations/RestrictionsConnection/2026_11_29_000003_add_network_delivery_to_shards.php'))->up();
         });
         Shard::query()->forceCreate([
             'ShardIdentifier' => $authority,
@@ -287,4 +290,123 @@ test('registers a private Package Registry with only registry S3 vault access', 
     } finally {
         unlink($keyFile);
     }
+});
+
+test('creates and edits only owned server profiles and protects platform-controlled settings', function () {
+    $owner = networkApplicationOwner();
+    $other = networkApplicationOwner();
+    $application = Authenticatable::query()->create(['AuthenticatableIdentifier' => fake()->uuid(), 'AuthenticatableType' => 'Application']);
+    $foreign = Server::factory()->create();
+    $bindings = app(NetworkApplicationOwnership::class);
+    expect($bindings->bind($application->getKey(), $owner->getKey()))->toBeTrue()
+        ->and($bindings->bind($foreign->getKey(), $other->getKey()))->toBeTrue();
+    $foreign->forceFill(['InfrastructureBootstrap' => ['service' => 'other-service']])->save();
+
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('owner')->andReturn(networkApplicationOwnerPayload($owner));
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('operator')->andReturn(array_replace(
+        networkApplicationOwnerPayload($owner), ['Roles' => [NetworkApplicationOwnership::ROLE, 'com.epicnova.roles.admin']],
+    ));
+    Role::query()->create(['RoleIdentifier' => 'com.epicnova.roles.admin']);
+    $owner->authenticatable->roles()->attach('com.epicnova.roles.admin', ['AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid()]);
+
+    $base = '/api/v1/network-admin/server-profiles';
+    $applicationId = $application->getKey();
+    $profile = $base.'/'.$applicationId;
+    $key = openssl_pkey_new(['private_key_bits' => 2048]);
+    $public = trim(openssl_pkey_get_details($key)['key']);
+    $input = ['application_id' => $applicationId, 'shard_id' => 'tests.profile', 'public_key' => $public, 'active' => true];
+
+    $this->withToken('owner')->getJson($base)->assertOk()->assertJsonPath('data.0.label', 'Unbound Application');
+    $this->getJson($base.'?search=other-service')->assertOk()->assertJsonCount(0, 'data');
+    $this->getJson($base.'/'.$foreign->getKey())->assertNotFound();
+    $this->postJson($base, [...$input, 'public_key' => 'invalid'])->assertUnprocessable();
+    $this->postJson($base, [...$input, 'vpn_access' => 'both'])->assertForbidden();
+    $this->postJson($base, $input)->assertCreated()->assertJsonPath('profile.vpn_access', 'private');
+    $this->postJson($base, $input)->assertConflict();
+    $this->getJson($base.'?search=tests.profile')->assertOk()->assertJsonPath('data.0.application_id', $applicationId);
+    $this->patchJson($profile, ['description' => 'Local server', 'rabbit_private_queue' => true, 'bootstrap' => ['access' => ['admin' => true]]])
+        ->assertOk()->assertJsonPath('profile.description', 'Local server')->assertJsonPath('profile.rabbit_private_queue', true)
+        ->assertJsonMissingPath('profile.bootstrap.access');
+    $this->patchJson($profile, ['vpn_memberships' => ['other-vpn']])->assertForbidden();
+    $this->withToken('operator')->patchJson($profile, ['vpn_memberships' => ['dev-private']])
+        ->assertOk()->assertJsonPath('profile.vpn_memberships', ['dev-private']);
+    $this->getJson($profile)->assertOk()->assertJsonPath('profile.public_key', $public);
+
+    DB::usingConnection('AuthConnection', function (): void {
+        DB::connection()->getSchemaBuilder()->create('AttachableData', function (Blueprint $table): void {
+            $table->string('AttachableDataName', 64)->primary();
+            $table->string('AttachableForType');
+            $table->string('AccessType');
+            $table->string('AuthenticationType');
+            $table->string('MultiFactorAuthenticationType');
+            $table->string('AuthenticationAndOrApprovalOn')->nullable();
+            $table->timestamp('CreatedAt')->useCurrent();
+            $table->timestamp('UpdatedAt')->useCurrent();
+        });
+        (require database_path('migrations/AuthConnection/2026_05_18_230616_create_attached_data_table.php'))->up();
+    });
+    foreach (['visible-test' => 'NeedsAuthentication', 'blocked-test' => 'NoAccess'] as $name => $access) {
+        AttachableData::factory()->forServer()->create([
+            'AttachableDataName' => $name,
+            'AccessType' => $access,
+            'AuthenticationType' => 'NoAuthenticationNeeded',
+            'MultiFactorAuthenticationType' => 'NoMultiFactorAuthenticationNeeded',
+        ]);
+        Server::query()->findOrFail($applicationId)->attachedData()->create([
+            'AttachedDataType' => $name,
+            'AttachedData' => $name.' value',
+        ]);
+    }
+    $this->getJson($profile.'/attachments')->assertOk()->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.AttachedData', 'visible-test value');
+    $this->withToken('owner')->getJson($base.'/'.$foreign->getKey().'/attachments')->assertNotFound();
+
+    $hosted = ['service' => 'novagatewayservice', 'shard_id' => 'infra.gateway-test', 'public_key' => $public, 'active' => true];
+    $this->postJson($base.'/hosted', $hosted)->assertForbidden();
+    $this->withToken('operator')->getJson($base.'?search=other-service')
+        ->assertOk()->assertJsonPath('manage_hosted', true)->assertJsonPath('data.0.application_id', $foreign->getKey());
+    $this->patchJson($base.'/'.$foreign->getKey(), ['description' => 'Updated by platform admin'])
+        ->assertOk()->assertJsonPath('profile.description', 'Updated by platform admin');
+    $created = $this->postJson($base.'/hosted', $hosted)->assertCreated()
+        ->assertJsonPath('profile.service', 'novagatewayservice')->assertJsonPath('profile.vpn_access', 'private')
+        ->json('profile.application_id');
+    $this->postJson($base.'/hosted', [...$hosted, 'shard_id' => 'infra.duplicate-gateway'])->assertConflict();
+    $this->getJson($base.'?search=novagatewayservice')->assertOk()->assertJsonPath('data.0.application_id', $created);
+    $this->withToken('owner')->getJson($base.'/'.$created)->assertNotFound();
+});
+
+test('manages OAuth clients separately from server profiles using platform admin access', function () {
+    $admin = networkApplicationOwner();
+    $platformRole = NetworkApplicationOwnership::PLATFORM_ADMIN;
+    Role::query()->create(['RoleIdentifier' => $platformRole]);
+    $admin->authenticatable->roles()->attach($platformRole, ['AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid()]);
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('owner')->andReturn(networkApplicationOwnerPayload($admin));
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('admin')->andReturn(array_replace(
+        networkApplicationOwnerPayload($admin), ['Roles' => [$platformRole]],
+    ));
+
+    $base = '/api/v1/oauth-management/clients';
+    $input = ['name' => 'Test OAuth integration', 'scopes' => ['test.read'], 'audiences' => ['test.api'],
+        'ttl_seconds' => 300, 'client_secret' => str_repeat('x', 48)];
+    $this->withToken('owner')->getJson($base)->assertForbidden();
+    $this->postJson($base, $input)->assertForbidden();
+
+    $created = $this->withToken('admin')->postJson($base, $input)->assertCreated()
+        ->assertJsonMissingPath('client.client_secret')->assertJsonMissingPath('client.ClientSecretHash');
+    $id = $created->json('client.client_id');
+    $path = $base.'/'.$id;
+    $this->getJson($base.'?search=integration')->assertOk()->assertJsonPath('data.0.client_id', $id);
+    $this->getJson('/api/v1/network-admin/server-profiles?search='.$id)->assertOk()->assertJsonCount(0, 'data');
+
+    IssuedToken::query()->create(['IssuedTokenJTI' => 'oauth-management-fixture',
+        'TokenPayload' => json_encode(['client_id' => $id]), 'IssuedToAuthenticatable' => $admin->getKey(),
+        'TokenExpiry' => now()->addMinutes(5), 'TokenState' => 'Active']);
+    $this->patchJson($path, ['scopes' => ['test.write']])->assertOk()->assertJsonPath('client.scopes', ['test.write']);
+    expect(IssuedToken::query()->findOrFail('oauth-management-fixture')->TokenState)->toBe('Revoked');
+    $this->getJson($path)->assertOk()->assertJsonPath('client.active', true);
+    $this->deleteJson($path)->assertOk();
+    $this->getJson($path)->assertNotFound();
+    expect(Authenticatable::withTrashed()->findOrFail($id)->trashed())->toBeTrue();
 });

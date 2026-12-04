@@ -41,11 +41,21 @@ A recovery link expires after 15 minutes and can be redeemed once. The URL fragm
 
 The AuthConnection migrations seed the public endpoint catalog as typed API-owned AttachableData. Use `GET /api/auth/v1/discovery/endpoints?page=1&per_page=20` on the public Gateway to list it and `GET /api/auth/v1/discovery/endpoints/{operation}` for one contract. Each contract lists the method, path, bearer requirement, parameters and response shape.
 
-After the Auth API Application and its Shard are initialized, run `vendor/bin/sail artisan nova:publish-api-schema --no-interaction`. This writes a versioned schema into the configured Server Application's reserved attachment. Running it again refreshes that publication. The public catalog serves the anonymous projection. Include a valid Auth API bearer for the protected external contracts. Each target endpoint independently checks its required authorization. The registered Auth Shard is initialized with the `auth` route prefix. Its public paths use `/api/auth/v1/...`, and internal workload routes use `/api/v1/...`. The discovery list reports the supported operation-binding version.
+After the Auth API Application and its Shard are initialized, run `vendor/bin/sail artisan nova:publish-api-schema --no-interaction`. Publication stores indexed contracts and updates the configured Server Application's reserved schema attachment in one transaction. Running it again refreshes that publication. The Gateway resolves the registered method and route through Auth API before dispatching each published request. The catalog list remains paginated. The public catalog serves the anonymous projection. Include a valid Auth API bearer for the protected external contracts. Each target endpoint independently checks its required authorization. The registered Auth Shard is initialized with the `auth` route prefix. Its public paths use `/api/auth/v1/...`, and internal workload routes use `/api/v1/...`. The discovery list reports the supported operation-binding version.
 
 `GET /api/auth/v1/network-admin/applications` returns the authenticated Account's Applications and their bound Shards. Forward the Account's active Auth API user-session bearer. The Account needs a current direct `com.epicnova.roles.network-administrator` role and the matching role in its session. Both pagination values accept 1 through 100.
 
 An operator can assign an existing Application to an eligible Account with `vendor/bin/sail artisan nova:bind-application-owner <application-uuid> <account-uuid> --no-interaction`. Repeating the assignment for the same Account is safe. A transfer to a different Account requires a separate ownership operation.
+
+## Route authorization
+
+Apply `auth.bearer` before `required.role:<id>`, `required.permission:<id>`, or `required.scope:<id>` on a route or route group. Bearer authentication verifies the token and exposes its claims to the requirement middleware. Multiple requirement middleware entries on the same route must all pass. These checks read token claims. Endpoint-specific policies can also verify current role membership, resource ownership, or infrastructure policy.
+
+### TODO for declarative endpoint policies
+
+- Evaluate PHP method attributes or a typed route helper that delegates to the existing role, permission and scope middleware. Define how to combine requirements and how to declare a target audience when the endpoint requires one.
+- Provide a reusable policy hook for rules that need request or resource context, such as current ownership and server profile access. Preserve the existing checks while migrating endpoints.
+- Test token rejection, missing claims, and resource-level denial, as well as authorized requests. Preserve the distinction between authentication errors and authorization errors.
 
 ## CDN read policies
 

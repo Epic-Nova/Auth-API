@@ -9,12 +9,66 @@ final class EndpointSchemaManifest
     /** @return array<string, array<string, mixed>> */
     public static function contracts(): array
     {
-        $contracts = self::serviceContracts() + self::cdnPolicyContracts() + self::storageCatalogContracts() + self::authorisationContracts() +
+        $contracts = self::serviceContracts() + self::oauthManagementContracts() + self::serverProfileContracts() + self::cdnPolicyContracts() + self::storageCatalogContracts() + self::authorisationContracts() +
             self::attachmentContracts() + self::accountContracts() + self::administrativeContracts() +
             self::administrativeRelationships() + self::credentialContracts();
         ksort($contracts);
 
         return $contracts;
+    }
+
+    private static function oauthManagementContracts(): array
+    {
+        $base = '/api/v1/oauth-management/clients';
+        $id = ['client' => 'string'];
+        $settings = ['name' => 'string', 'scopes' => 'array', 'audiences' => 'array', 'ttl_seconds' => 'integer', 'client_secret' => 'string'];
+        $result = ['client' => 'object'];
+
+        return [
+            'oauth-management.clients.list' => self::entry('GET', $base, 'List OAuth clients as a platform administrator.', auth: true,
+                optionalQuery: ['page' => 'integer', 'per_page' => 'integer', 'search' => 'string'], returns: ['data' => 'array', 'pagination' => 'object']),
+            'oauth-management.clients.show' => self::entry('GET', $base.'/{client}', 'Read OAuth client settings.', auth: true, pathFields: $id, returns: $result),
+            'oauth-management.clients.create' => self::entry('POST', $base, 'Register an OAuth client with a client secret supplied by the administrator.', auth: true,
+                body: $settings, returns: $result),
+            'oauth-management.clients.update' => self::entry('PATCH', $base.'/{client}', 'Edit OAuth client settings or replace its secret.', auth: true,
+                pathFields: $id, optionalBody: $settings + ['active' => 'boolean'], returns: $result),
+            'oauth-management.clients.delete' => self::entry('DELETE', $base.'/{client}', 'Delete an OAuth client and revoke its tokens.', auth: true,
+                pathFields: $id, returns: self::status()),
+        ];
+    }
+
+    private static function serverProfileContracts(): array
+    {
+        $base = '/api/v1/network-admin/server-profiles';
+        $profile = $base.'/{application}';
+        $application = ['application' => 'string'];
+        $fields = [
+            'description' => 'string', 'api' => 'boolean', 'inherit_parent' => 'boolean',
+            'vpn_access' => 'string', 'vpn_memberships' => 'array',
+            'rabbit_public_inbox' => 'boolean', 'rabbit_private_queue' => 'boolean',
+        ];
+        $item = ['profile' => 'object'];
+        $page = ['page' => 'integer', 'per_page' => 'integer'];
+        $list = ['data' => 'array', 'pagination' => 'object'];
+
+        return [
+            'network-admin.server-profiles.list' => self::entry('GET', $base, 'List owned Application identities and their server profiles.', auth: true,
+                optionalQuery: $page + ['search' => 'string'], returns: $list + ['manage_hosted' => 'boolean']),
+            'network-admin.server-profiles.show' => self::entry('GET', $profile, 'Read an owned server profile.', auth: true,
+                pathFields: $application, returns: $item),
+            'network-admin.server-profiles.create' => self::entry('POST', $base, 'Create a server profile for an owned unbound Application.', auth: true,
+                body: ['application_id' => 'string', 'shard_id' => 'string', 'public_key' => 'string', 'active' => 'boolean'],
+                optionalBody: $fields, returns: $item),
+            'network-admin.server-profiles.create-hosted' => self::entry('POST', $base.'/hosted', 'Create an Application and server profile for a hosted service.', auth: true,
+                body: ['service' => 'string', 'shard_id' => 'string', 'public_key' => 'string', 'active' => 'boolean'],
+                optionalBody: $fields, returns: $item),
+            'network-admin.server-profiles.update' => self::entry('PATCH', $profile, 'Edit settings on an owned server profile.', auth: true,
+                pathFields: $application, optionalBody: $fields + ['public_key' => 'string', 'active' => 'boolean'], returns: $item),
+            'network-admin.server-profiles.attachments' => self::entry('GET', $profile.'/attachments', 'Read visible values attached to an owned server profile.', auth: true,
+                pathFields: $application, optionalQuery: ['page' => 'integer'], returns: $list),
+            'network-admin.server-profiles.temporary' => self::entry('GET', $profile.'/temporary-attachments', 'Read visible unexpired temporary values on an owned server profile.', auth: true,
+                pathFields: $application, optionalQuery: ['page' => 'integer'], returns: $list),
+        ];
     }
 
     private static function cdnPolicyContracts(): array
@@ -98,8 +152,9 @@ final class EndpointSchemaManifest
             'authorisation.roles.lookup' => self::entry('GET', $base.'/lookup', 'Look up a role by identifier.', query: ['role_identifier' => 'string'], returns: self::status('role')),
             'authorisation.roles.create' => self::entry('POST', $base, 'Create a role.', auth: true, body: ['role_identifier' => 'string'],
                 optionalBody: ['parent_role_identifier' => 'string'], returns: self::status('role')),
-            'authorisation.roles.update' => self::entry('PATCH', $base.'/{id}', 'Update a role parent.', auth: true, pathFields: $id,
-                optionalBody: ['parent_role_identifier' => 'string'], returns: self::status('role')),
+            'authorisation.roles.update' => self::entry('PATCH', $base.'/{id}', 'Update the parent and direct relationships of a role.', auth: true, pathFields: $id,
+                optionalBody: ['parent_role_identifier' => 'string', 'permission_identifiers' => 'array', 'scope_identifiers' => 'array',
+                    'shard_identifiers' => 'array', 'permission_collection_identifiers' => 'array'], returns: self::status('role')),
             'authorisation.roles.delete' => self::entry('DELETE', $base.'/{id}', 'Delete a role.', auth: true, pathFields: $id, returns: self::status()),
             'authorisation.scopes.list' => self::entry('GET', $base.'/list-scope', 'List configured scopes.', returns: self::status('scopes', 'array')),
             'authorisation.scopes.lookup' => self::entry('GET', $base.'/lookup-scope', 'Look up a scope by identifier.', query: $scopeId, returns: self::status('scope')),
@@ -261,11 +316,11 @@ final class EndpointSchemaManifest
         return [
             'authentication-providers.attachments.list' => self::entry('GET', $providers.'/index-attached', 'List authentication providers attached to an identity.', auth: true,
                 query: $identity, returns: self::status('attached_providers', 'array')),
-            'authentication-providers.attachments.create' => self::entry('POST', $providers.'/attach', 'Attach a provider to an identity.', auth: true,
+            'authentication-providers.attachments.create' => self::entry('POST', $providers.'/attach', 'Attach a provider to a non-account identity. Account sign-in methods require the verified Nova ID workflow.', auth: true,
                 body: $identity + ['provider_identifier' => 'string'], optionalBody: ['is_primary' => 'boolean', 'provider_data' => 'array'], returns: self::status('attached')),
-            'authentication-providers.attachments.update' => self::entry('PUT', $providers.'/update-attachment', 'Update a provider attachment.', auth: true,
+            'authentication-providers.attachments.update' => self::entry('PUT', $providers.'/update-attachment', 'Update a non-account provider attachment.', auth: true,
                 body: $attachment, optionalBody: ['is_primary' => 'boolean', 'provider_data' => 'array', 'provider_state' => 'string'], returns: self::status('attached')),
-            'authentication-providers.attachments.delete' => self::entry('DELETE', $providers.'/detach', 'Detach a provider from an identity.', auth: true,
+            'authentication-providers.attachments.delete' => self::entry('DELETE', $providers.'/detach', 'Detach a provider from a non-account identity.', auth: true,
                 body: $attachment, returns: self::status()),
             'authentication-providers.blacklist.list' => self::entry('GET', $providers.'/index-blacklist', 'List excluded provider scripts for an identity.', auth: true,
                 query: $identity, returns: self::status('blacklist', 'array')),

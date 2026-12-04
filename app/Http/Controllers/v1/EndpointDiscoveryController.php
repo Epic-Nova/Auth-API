@@ -13,8 +13,10 @@ use App\Services\DashboardSchemaPublication;
 use App\Services\EndpointDiscoveryCatalog;
 use App\Services\EndpointSchemaManifest;
 use App\Services\EndpointSchemaPublication;
+use App\Services\NetworkApplicationOwnership;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use RuntimeException;
@@ -61,15 +63,38 @@ final class EndpointDiscoveryController extends Controller
                     || NativeOperatorAccess::allowsAuthOperation($endpoint['operation']),
             ));
         }
+        $isAdmin = is_array($caller['Roles'] ?? null) && in_array('com.epicnova.roles.admin', $caller['Roles'], true);
+        $ownership = app(NetworkApplicationOwnership::class);
+        $platformAdmin = $ownership->verifiedPlatformAdmin($caller) !== null;
+        $canManageProfiles = $platformAdmin || $ownership->verifiedOwner($caller) !== null;
+        $endpoints = array_values(array_filter($endpoints, fn (array $endpoint): bool =>
+            (! str_starts_with($endpoint['operation'], 'oauth-management.') || $platformAdmin)
+            && (! str_starts_with($endpoint['operation'], 'network-admin.server-profiles.')
+                || ($canManageProfiles && ($platformAdmin || $endpoint['operation'] !== 'network-admin.server-profiles.create-hosted')))));
         $dashboard = null;
-        if ($page === 1 && is_array($caller['Roles'] ?? null) && in_array('com.epicnova.roles.admin', $caller['Roles'], true)) {
+        if ($page === 1 && ($isAdmin || $canManageProfiles)) {
             $canManageAttachments = app(AttachmentAccess::class)->canManage($caller);
+            $document = $publication->publishedSchema()['dashboard'] ?? null;
+            if (! $isAdmin && is_array($document['sections'] ?? null)) {
+                $sections = array_column($document['sections'], null, 'id');
+                $visible = [];
+                for ($id = 'server-profiles'; isset($sections[$id]) && ! isset($visible[$id]); $id = $sections[$id]['parent'] ?? '') {
+                    $visible[$id] = true;
+                }
+                $readable = array_fill_keys(array_column(array_filter($endpoints, fn (array $endpoint): bool =>
+                    $endpoint['method'] === 'GET' && $endpoint['authentication'] === 'none'), 'operation'), true);
+                $document['sections'] = array_values(array_map(static function (array $section) use ($readable): array {
+                    if ($section['id'] !== 'server-profiles') {
+                        $section['operations'] = array_values(array_filter($section['operations'], fn (array $action): bool =>
+                            isset($readable[$action['operation']])));
+                    }
+
+                    return $section;
+                }, array_intersect_key($sections, $visible)));
+            }
             $visibleEndpoints = array_filter($endpoints, fn (array $endpoint): bool => $canManageAttachments
                 || ! str_starts_with($endpoint['operation'], 'attachable-data.') || $endpoint['method'] === 'GET');
-            $dashboard = DashboardSchemaPublication::project(
-                $publication->publishedSchema()['dashboard'] ?? null,
-                array_column($visibleEndpoints, 'operation'),
-            );
+            $dashboard = DashboardSchemaPublication::project($document, array_column($visibleEndpoints, 'operation'));
         }
 
         return response()->json([
@@ -80,14 +105,63 @@ final class EndpointDiscoveryController extends Controller
         ] + ($dashboard === null ? [] : ['dashboard' => $dashboard]), 200, ['Cache-Control' => 'no-store', 'Vary' => 'Authorization']);
     }
 
+    public function resolve(Request $request, Router $router, EndpointDiscoveryCatalog $catalog, BearerTokenService $tokens): JsonResponse
+    {
+        $input = $request->validate([
+            'method' => ['required', Rule::in(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])],
+            'path' => ['required', 'string', 'max:2048', 'regex:#\A/api/v1/[A-Za-z0-9._~:/-]+\z#'],
+        ]);
+        abort_if(preg_match('#(?:^|/)\.{1,2}(?:/|$)#', $input['path']) || str_contains($input['path'], '//'), 404);
+        $target = Request::create($input['path'], $input['method']);
+        $route = $router->getRoutes()->match($target);
+        $entry = $catalog->routeContract($input['method'], '/'.$route->uri());
+        abort_if($entry === null, 404);
+
+        $operation = $entry['operation'];
+        $contract = $entry['contract'];
+        $forwardBearer = $contract['authentication'] === 'required' || ! $contract['public'];
+        if ($forwardBearer) {
+            abort_unless($request->bearerToken() !== null, 401);
+            $caller = $this->caller($request, $tokens);
+            abort_if(NativeOperatorAccess::recognizes($caller) && ! NativeOperatorAccess::allowsAuthOperation($operation), 404);
+            if (str_starts_with($operation, 'oauth-management.')) {
+                abort_if(app(NetworkApplicationOwnership::class)->verifiedPlatformAdmin($caller) === null, 404);
+            }
+            if (str_starts_with($operation, 'network-admin.server-profiles.')) {
+                abort_unless($this->canDiscoverServerProfileOperation($caller, $operation), 404);
+            }
+        }
+
+        return response()->json([
+            'route_binding' => ConfirmPublishedAuthOperation::VERSION,
+            'forward_bearer' => $forwardBearer,
+            'data' => $catalog->externalContract($operation, $contract),
+        ], 200, ['Cache-Control' => 'no-store', 'Vary' => 'Authorization']);
+    }
+
     public function show(Request $request, string $operation, EndpointDiscoveryCatalog $catalog, BearerTokenService $tokens): JsonResponse
     {
         $caller = $this->caller($request, $tokens);
+        if (str_starts_with($operation, 'oauth-management.')) {
+            abort_if(app(NetworkApplicationOwnership::class)->verifiedPlatformAdmin($caller) === null, 404);
+        }
+        if (str_starts_with($operation, 'network-admin.server-profiles.')) {
+            abort_unless($this->canDiscoverServerProfileOperation($caller, $operation), 404);
+        }
         $authenticated = $caller !== [] && (! NativeOperatorAccess::recognizes($caller) || NativeOperatorAccess::allowsAuthOperation($operation));
         $endpoint = $catalog->endpoints($operation, $authenticated)[0] ?? null;
         abort_if($endpoint === null, 404, 'Discovery operation not found.');
 
         return response()->json(['schema_version' => 1, 'data' => $endpoint], 200, ['Cache-Control' => 'no-store', 'Vary' => 'Authorization']);
+    }
+
+    private function canDiscoverServerProfileOperation(array $caller, string $operation): bool
+    {
+        $ownership = app(NetworkApplicationOwnership::class);
+
+        return $operation === 'network-admin.server-profiles.create-hosted'
+            ? $ownership->verifiedPlatformAdmin($caller) !== null
+            : $ownership->canManageServerProfiles($caller);
     }
 
     private function caller(Request $request, BearerTokenService $tokens): array
