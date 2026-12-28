@@ -23,7 +23,6 @@ use App\Http\Controllers\v1\HostedProviderCredentialController;
 use App\Http\Controllers\v1\HostedProviderWorkloadLeaseController;
 use App\Http\Controllers\v1\InternalDeploymentAccessController;
 use App\Http\Controllers\v1\NetworkApplicationController;
-use App\Http\Controllers\v1\NetworkInventoryController;
 use App\Http\Controllers\v1\NetworkServerProfileController;
 use App\Http\Controllers\v1\NativeDeviceLoginController;
 use App\Http\Controllers\v1\NativeDeviceSessionApprovalController;
@@ -60,12 +59,6 @@ Route::get('/v1/network-admin/applications', [NetworkApplicationController::clas
 Route::match(['GET', 'PUT'], '/v1/network-admin/applications/{application}/scaling', [NetworkApplicationController::class, 'scaling'])
     ->whereUuid('application')
     ->middleware(['throttle:60,1,owned-scaling', 'auth.bearer']);
-
-Route::middleware(['throttle:30,1,network-inventory', 'auth.bearer'])->prefix('/v1/network-admin/inventory')->group(function (): void {
-    Route::get('/', [NetworkInventoryController::class, 'show']);
-    Route::get('/{revision}', [NetworkInventoryController::class, 'show'])->whereNumber('revision');
-    Route::post('/', [NetworkInventoryController::class, 'store']);
-});
 
 Route::middleware(['throttle:60,1,owned-server-profiles', 'auth.bearer'])->prefix('/v1/network-admin/server-profiles')->group(function (): void {
     Route::get('/', [NetworkServerProfileController::class, 'index']);
