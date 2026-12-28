@@ -69,6 +69,7 @@ final class EndpointDiscoveryController extends Controller
         $canManageProfiles = $platformAdmin || $ownership->verifiedOwner($caller) !== null;
         $endpoints = array_values(array_filter($endpoints, fn (array $endpoint): bool =>
             (! str_starts_with($endpoint['operation'], 'oauth-management.') || $platformAdmin)
+            && (! str_starts_with($endpoint['operation'], 'network-admin.inventory.') || $platformAdmin)
             && (! str_starts_with($endpoint['operation'], 'network-admin.server-profiles.')
                 || ($canManageProfiles && ($platformAdmin || $endpoint['operation'] !== 'network-admin.server-profiles.create-hosted')))));
         $dashboard = null;
@@ -124,7 +125,7 @@ final class EndpointDiscoveryController extends Controller
             abort_unless($request->bearerToken() !== null, 401);
             $caller = $this->caller($request, $tokens);
             abort_if(NativeOperatorAccess::recognizes($caller) && ! NativeOperatorAccess::allowsAuthOperation($operation), 404);
-            if (str_starts_with($operation, 'oauth-management.')) {
+            if (str_starts_with($operation, 'oauth-management.') || str_starts_with($operation, 'network-admin.inventory.')) {
                 abort_if(app(NetworkApplicationOwnership::class)->verifiedPlatformAdmin($caller) === null, 404);
             }
             if (str_starts_with($operation, 'network-admin.server-profiles.')) {
@@ -142,7 +143,7 @@ final class EndpointDiscoveryController extends Controller
     public function show(Request $request, string $operation, EndpointDiscoveryCatalog $catalog, BearerTokenService $tokens): JsonResponse
     {
         $caller = $this->caller($request, $tokens);
-        if (str_starts_with($operation, 'oauth-management.')) {
+        if (str_starts_with($operation, 'oauth-management.') || str_starts_with($operation, 'network-admin.inventory.')) {
             abort_if(app(NetworkApplicationOwnership::class)->verifiedPlatformAdmin($caller) === null, 404);
         }
         if (str_starts_with($operation, 'network-admin.server-profiles.')) {

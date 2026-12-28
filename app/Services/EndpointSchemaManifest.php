@@ -52,6 +52,12 @@ final class EndpointSchemaManifest
         $list = ['data' => 'array', 'pagination' => 'object'];
 
         return [
+            'network-admin.inventory.current' => self::entry('GET', '/api/v1/network-admin/inventory', 'Read the private network inventory.', auth: true,
+                returns: ['revision' => 'integer', 'inventory' => 'object', 'export' => 'object']),
+            'network-admin.inventory.history' => self::entry('GET', '/api/v1/network-admin/inventory/{revision}', 'Read a previous network inventory revision.', auth: true,
+                pathFields: ['revision' => 'integer'], returns: ['revision' => 'integer', 'inventory' => 'object', 'export' => 'object']),
+            'network-admin.inventory.store' => self::entry('POST', '/api/v1/network-admin/inventory', 'Validate and commit a complete private network inventory.', auth: true,
+                body: ['expected_revision' => 'integer', 'inventory' => 'object'], returns: ['revision' => 'integer', 'inventory' => 'object', 'export' => 'object']),
             'network-admin.server-profiles.list' => self::entry('GET', $base, 'List owned Application identities and their server profiles.', auth: true,
                 optionalQuery: $page + ['search' => 'string'], returns: $list + ['manage_hosted' => 'boolean']),
             'network-admin.server-profiles.show' => self::entry('GET', $profile, 'Read an owned server profile.', auth: true,
