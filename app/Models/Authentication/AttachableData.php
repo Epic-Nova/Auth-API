@@ -42,6 +42,8 @@ class AttachableData extends Model
 
     public const string PROVIDER_CREDENTIALS = self::CREDENTIAL_PREFIX.'providers-v1';
 
+    public const string VPN_PROFILE = self::CREDENTIAL_PREFIX.'vpn-profile-v1';
+
     public const string LOGIN_PROGRESS = 'Auth.LoginProgress';
 
     public const string PACKAGE_REGISTRY_PREFIX = 'package.registry.';

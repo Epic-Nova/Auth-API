@@ -3,6 +3,8 @@
 namespace Database\Seeders;
 
 use App\Models\Authorisation\Permission;
+use App\Models\Authorisation\Shard;
+use App\Services\Authentication\DeploymentPolicy;
 use App\Services\CdnContentAccess;
 use Illuminate\Database\Seeder;
 
@@ -21,17 +23,31 @@ class PermissionSeeder extends Seeder
             'celestia.update.read' => 'Read the Celestia update manifest.',
             CdnContentAccess::PORTAL_READ => 'Read CDN content according to the current asset policy.',
             CdnContentAccess::PORTAL_MANAGE_POLICY => 'Manage existing CDN policies in the permitted namespace.',
-            'com.epicnova.permissions.deployments.gateway_bypass' => 'Access an authorized deployment instance directly.',
+            DeploymentPolicy::BYPASS => 'Access an authorized deployment instance directly.',
         ];
-        foreach (['production', 'staging', 'development'] as $environment) {
+        foreach (DeploymentPolicy::ENVIRONMENTS as $environment) {
             $permissions['com.epicnova.permissions.environments.'.$environment] = 'Access the '.$environment.' environment.';
         }
-        foreach (['release', 'beta', 'alpha', 'testing'] as $deployment) {
+        foreach (DeploymentPolicy::DEPLOYMENTS as $deployment) {
             $permissions['com.epicnova.permissions.deployments.'.$deployment] = 'Access the '.$deployment.' deployment channel.';
+        }
+        foreach (DeploymentPolicy::configuredGrants('Permissions') as $identifier) {
+            $permissions[$identifier] ??= 'Additional Gateway access requirement.';
         }
 
         foreach ($permissions as $identifier => $description) {
             Permission::query()->firstOrCreate(['PermissionIdentifier' => $identifier], ['PermissionDescription' => $description]);
+        }
+
+        $shards = Shard::query()->select('ShardIdentifier')
+            ->where('bIsActive', true)->where('bApplicationProgrammingInterface', true)->lazyById();
+        foreach ($shards as $shard) {
+            if (DeploymentPolicy::validShard($shard->getKey())) {
+                Permission::query()->firstOrCreate(
+                    ['PermissionIdentifier' => DeploymentPolicy::shardPermission($shard->getKey())],
+                    ['PermissionDescription' => 'Target the '.$shard->getKey().' API Shard from a Portal session.'],
+                );
+            }
         }
     }
 }

@@ -89,9 +89,10 @@ services:
             MYSQL_DATABASE: '${DB_DATABASE}'
             MYSQL_USER: '${DB_USERNAME}'
             MYSQL_PASSWORD: '${DB_PASSWORD}'
-            MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+            RESTRICTIONS_DB_DATABASE: '${RESTRICTIONS_DB_DATABASE:-Restrictions}'
         volumes:
             - 'sail-mariadb:/var/lib/mysql'
+            - './scripts/create-restrictions-database.sh:/docker-entrypoint-initdb.d/20-create-restrictions-database.sh:ro'
             - './vendor/laravel/sail/database/mariadb/create-testing-database.sh:/docker-entrypoint-initdb.d/10-create-testing-database.sh'
         networks:
             - sail

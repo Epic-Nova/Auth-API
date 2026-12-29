@@ -35,6 +35,20 @@ final class DeploymentPolicy
         return is_string($shard) && preg_match(self::SHARD_PATTERN, $shard) === 1;
     }
 
+    public static function shardPermission(string $shard): string
+    {
+        return 'com.epicnova.permissions.shards.'.$shard;
+    }
+
+    /** @return list<string> */
+    public static function configuredGrants(string $type): array
+    {
+        return collect(config('infrastructure.gateway_access'))
+            ->collapse()->pluck($type)->flatten()
+            ->filter(static fn (mixed $id): bool => is_string($id) && $id !== '' && mb_strlen($id) <= 255)
+            ->uniqueStrict()->values()->all();
+    }
+
     /**
      * Intersect the signed grants with current membership. Rejecting new privileges until
      * re-authentication also prevents a token exchange from broadening the original token.
@@ -93,7 +107,7 @@ final class DeploymentPolicy
         }
         if (($grants['token_use'] ?? null) === PortalAccountAccess::USE) {
             // A Portal scope authorizes no server by itself. Explicit grants select the destination only.
-            return in_array('com.epicnova.permissions.shards.'.$shard, $grants['Permissions'], true)
+            return in_array(self::shardPermission($shard), $grants['Permissions'], true)
                 && Shard::query()->where('bIsActive', true)->where('bApplicationProgrammingInterface', true)
                     ->whereKey($shard)->value('ShardIdentifier') === $shard;
         }

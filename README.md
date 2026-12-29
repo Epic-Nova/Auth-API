@@ -7,6 +7,22 @@
 <a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
 </p>
 
+## Initialize Auth on a fresh network
+
+Use the two MariaDB connections in `config/database.php`. Set `DB_CONNECTION=AuthConnection` and provide `AUTH_DB_*` and `RESTRICTIONS_DB_*` for the two schemas and their migration users. For local Sail, copy `.env.example` to `.env` and set a private `DB_PASSWORD` before starting Sail. On a new volume the MariaDB initialization scripts create both schemas for the local user. Existing volumes and externally managed databases need both schemas provisioned in advance.
+
+Set a stable Laravel `APP_KEY` once. For an Auth workload, configure `INFRA_BOOT_AUTH_SHARD_ID`, `INFRA_BOOT_AUTH_IDENTITY_UUID` and `INFRA_BOOT_AUTH_PROFILE_KEY_FILE` with the assigned Shard, dedicated Application UUID and path to its public PEM. Mount the approved provider release manifest at `AUTH_PROVIDER_CONTRACT_MANIFEST_FILE` for hosted Password and TOTP definitions.
+
+```sh
+vendor/bin/sail artisan infra:install-auth --with-profile --force --no-interaction
+```
+
+The installer migrates `AuthConnection` first and `RestrictionsConnection` second, each with its own migration history. It then runs `infra:seed-auth` and `db:seed`. The profile starts on the private VPN with a shared RabbitMQ inbox and its own workload audience. The command keeps operator settings and rejects conflicting bindings. Without `--with-profile`, it migrates and seeds definitions without creating any identities. This is the mode used by Composer setup. Rerun the installer for upgrades or run `db:seed` after registering additional API Shards. Plain `migrate` does not traverse the connection directories.
+
+Composer setup uses `--generate-missing-key` to initialize an empty local `APP_KEY` and keeps an existing key. The reserved Account definition `auth.credential.vpn-profile-v1` requires authentication and MFA, excludes generic readers, and allows multiple encrypted envelopes of up to 65,536 characters. A conflicting definition stops seeding. Provisioning devices and exporting VPN profiles remain separate operations.
+
+The seed creates no Accounts, OAuth secrets or user grants. Provision the Portal client separately using `infra:seed-portal-nova-id-client` with its mounted ID and secret files. Before issuing [Gateway deployment tokens](docs/ECOSYSTEM.md#gateway-deployment-tokens), provide the external PS512 signing key (`INFRA_AUTH_JWK_FILE`), shared verifier credential (`INFRA_WORKLOAD_VERIFIER_TOKEN_FILE`) and private Redis cache. Both full and minimized tokens use Redis.
+
 ## Server login
 
 Server workloads use a registered application identity and receive an encrypted token for one Celestia deployment lifetime. The [server-login implementation notes](docs/SERVER-LOGIN-TODO.md) cover the existing database upgrade and the Celestia integration. The [ecosystem overview](docs/ECOSYSTEM.md#next-milestone-server-login) describes where it fits.

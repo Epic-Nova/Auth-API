@@ -67,9 +67,12 @@ grant the account the following permissions before sign-in.
 - `com.epicnova.permissions.deployments.testing`
 - `com.epicnova.permissions.shards.com.epicnova.shard.core` for a Portal account
 
-Create the Shard permission with its exact identifier when provisioning
-the Shard. The standard permission seeder defines the environment and
-deployment permissions. Direct instance access additionally requires
+Run `php artisan db:seed --force --no-interaction` after provisioning
+the Shard. This defines the target permission for each active API Shard
+with a valid Gateway identifier, the environment and deployment
+permissions, and any extra role and permission identifiers configured
+below. Assignments to Accounts remain an explicit operator action.
+Direct instance access additionally requires
 `com.epicnova.permissions.deployments.gateway_bypass`.
 
 For additional restrictions, set comma-separated identifiers on the Auth

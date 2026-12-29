@@ -31,8 +31,13 @@ beforeEach(function () {
         $table->string('AttachableForType');
         $table->string('AttachmentPossibility')->default('InSettings');
         $table->string('AccessType')->default('NeedsAuthentication');
+        $table->string('AuthenticationType')->default('NoAuthenticationNeeded');
+        $table->string('MultiFactorAuthenticationType')->default('NoMultiFactorAuthenticationNeeded');
+        $table->string('AuthenticationAndOrApprovalOn')->nullable();
         $table->boolean('bCanHaveMultiple')->default(true);
         $table->integer('MaxAllowedCharacters')->default(128);
+        $table->timestamp('CreatedAt')->useCurrent();
+        $table->timestamp('UpdatedAt')->useCurrent();
     });
     foreach ([
         'AuthConnection' => [

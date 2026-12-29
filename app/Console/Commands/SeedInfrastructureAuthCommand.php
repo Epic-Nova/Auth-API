@@ -64,7 +64,7 @@ class SeedInfrastructureAuthCommand extends Command
     private function seed(string $shardIdentifier, string $identityIdentifier, string $key): void
     {
         $shard = Shard::query()->lockForUpdate()->find($shardIdentifier);
-        if ($shard !== null && ($shard->getKey() !== $shardIdentifier || ! $shard->bIsActive
+        if ($shard !== null && ($shard->getKey() !== $shardIdentifier || ! $shard->bIsActive || ! $shard->bApplicationProgrammingInterface
             || $shard->ServerAuthenticatableIdentifier !== $identityIdentifier || trim($shard->ShardPublicKey) !== $key)) {
             throw new DomainException('The Auth API shard conflicts with an existing profile. Resolve this explicitly.');
         }
@@ -111,7 +111,10 @@ class SeedInfrastructureAuthCommand extends Command
             }
 
             $role = Role::query()->firstOrCreate(['RoleIdentifier' => self::ROLE]);
-            if ($role->ParentRoleIdentifier !== null
+            if ($role->getKey() !== self::ROLE || $role->ParentRoleIdentifier !== null
+                || Role::query()->where('ParentRoleIdentifier', self::ROLE)->exists()
+                || AuthenticatableRoleReference::query()->where('RoleIdentifier', self::ROLE)
+                    ->where('AuthenticatableIdentifier', '!=', $identityIdentifier)->exists()
                 || $role->scopes()->where(fn ($query) => $query
                     ->whereNotIn('Scopes.ScopeIdentifier', InfrastructureAccessRequest::CAPABILITIES)
                     ->orWhere('ScopeShard', '!=', $shardIdentifier))->exists()

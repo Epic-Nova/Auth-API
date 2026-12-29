@@ -37,8 +37,10 @@ class AttachableDataSeeder extends Seeder
             ];
         }
 
-        AttachableData::query()->toBase()->upsert($definitions, ['AttachableDataName'], [
-            ...array_keys($defaults), 'AttachableDataDescription', 'MaxAllowedCharacters',
-        ]);
+        $catalog = AttachableData::query()->toBase();
+        $catalog->insertOrIgnore($definitions);
+        // Upgrade legacy public billing fields without relaxing stricter operator policies.
+        $catalog->whereIn('AttachableDataName', array_column($definitions, 'AttachableDataName'))
+            ->where('AccessType', 'PublicAvailable')->update($defaults);
     }
 }

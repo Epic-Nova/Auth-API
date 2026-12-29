@@ -18,6 +18,7 @@ use App\Services\Authentication\RequestBearer;
 use App\Services\BearerTokenService;
 use App\Traits\IssuedTokenTrait;
 use App\Traits\LoginTokenTrait;
+use Database\Seeders\PermissionSeeder;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -362,7 +363,8 @@ test('published gateway discovery resolves a real Nova ID portal deployment bear
         $old = $portal->issue(Authenticatable::query()->findOrFail($id), $client)['access_token'];
         $exchange = '/api/v1/authentication/deployment-token';
         $shardGrant = 'com.epicnova.permissions.shards.'.$target['shard'];
-        Permission::query()->create(['PermissionIdentifier' => $shardGrant]);
+        $this->seed(PermissionSeeder::class);
+        expect(Permission::query()->findOrFail($shardGrant)->bIsActive)->toBeTrue();
         AuthenticatablePermissionReference::query()->create([
             'AuthenticatablePermissionReferenceIdentifier' => (string) Str::ulid(),
             'AuthenticatableIdentifier' => $id,
