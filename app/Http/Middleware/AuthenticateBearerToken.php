@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\Authentication\RequestBearer;
 use App\Services\BearerTokenService;
 use Closure;
 use Illuminate\Http\Request;
@@ -15,7 +16,7 @@ class AuthenticateBearerToken
     public function handle(Request $request, Closure $next): Response
     {
         try {
-            $payload = $this->bearerTokenService->resolvePayloadFromBearer($request->bearerToken());
+            $payload = RequestBearer::resolve($request, $this->bearerTokenService);
         } catch (RuntimeException $exception) {
             return response()->json([
                 'error' => $exception->getMessage(),

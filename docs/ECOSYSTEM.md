@@ -49,6 +49,98 @@ The Auth API resolves the registered Shard profile and its Application privilege
 ## Community and launcher
 Reviewed community contributions may extend hosted services; independently hosted APIs remain external trust boundaries. Versioned capability schemas support dynamic calls and SDK generation. A Flutter launcher renders declarative studio-specific configurations and extensions. Studios can operate branded stores, payment models and publish to the shared store. Third-party platform integrations depend on supported interfaces and licensing. Community roles must not expose private payment, bank or chat data. User consent and narrowly delegated permissions are required where appropriate.
 
+## Gateway deployment tokens
+
+Publish the authenticated operation `authentication.deployment-token` with
+`php artisan nova:publish-api-schema` after provisioning the Auth API Server
+Application with public route prefix `auth`. Use a private, authenticated
+Redis cache connection shared by replicas with an isolated key prefix
+per trust domain. All replicas must share the issued-token registry,
+access policies and signing configuration.
+
+### Operator example
+
+For a tester targeting the active API Shard `com.epicnova.shard.core`,
+grant the account the following permissions before sign-in.
+
+- `com.epicnova.permissions.environments.development`
+- `com.epicnova.permissions.deployments.testing`
+- `com.epicnova.permissions.shards.com.epicnova.shard.core` for a Portal account
+
+Create the Shard permission with its exact identifier when provisioning
+the Shard. The standard permission seeder defines the environment and
+deployment permissions. Direct instance access additionally requires
+`com.epicnova.permissions.deployments.gateway_bypass`.
+
+For additional restrictions, set comma-separated identifiers on the Auth
+API and refresh Laravel's cached configuration on each replica.
+
+```dotenv
+INFRA_GATEWAY_ENVIRONMENT_DEVELOPMENT_ROLES=com.epicnova.role.tester
+INFRA_GATEWAY_DEPLOYMENT_TESTING_PERMISSIONS=com.epicnova.permissions.deployment.approved
+INFRA_GATEWAY_VERIFICATIONS_PER_MINUTE=60000
+```
+
+All configured roles and permissions must be present in both the issued
+grants and the current account grants. The pattern accepts `ENVIRONMENT`
+with `PRODUCTION`, `STAGING` or `DEVELOPMENT`, and `DEPLOYMENT` with
+`RELEASE`, `BETA`, `ALPHA` or `TESTING`. Both accept `_ROLES` and
+`_PERMISSIONS`. These settings grant no permissions by themselves.
+
+The configured confidential Portal client exchanges a Nova ID authorization
+code through `POST /api/v1/authentication/exchange` with
+`include_portal_access=true`. Use its `portal_access.access_token` for
+the following HTTPS request through the gateway. The internal Auth API
+path is `/api/v1/authentication/deployment-token`.
+
+```http
+POST /api/auth/v1/authentication/deployment-token HTTP/1.1
+Authorization: Bearer <parent-access-token>
+Content-Type: application/json
+Accept: application/json
+
+{"environment":"development","deployment":"testing","shard":"com.epicnova.shard.core","bMinimizeTokenSize":true}
+```
+
+Use the returned `access_token` as a bearer. Its lifetime is capped at
+300 seconds and the remaining parent lifetime. Portal tokens keep their
+Portal audience, scope, profile and client restrictions. Registered
+Account access sessions with a refresh credential can also exchange
+for a Shard already present in both the signed and current audiences.
+Workload, refresh, native operator and already exchanged credentials
+cannot be exchanged here.
+
+| Mode | Signed PS512 token | Redis key `gateway:token:<jti>` |
+| --- | --- | --- |
+| Default or `false` | Environment, Deployment, Shard, Scopes, Roles, Permissions and session claims | Account ID only, for tracking |
+| `true` | Session claims and SHA-256 digest of the context | Account ID, JTI and context checked against the signed digest |
+
+Both modes require a successful Redis write with a matching TTL at
+issuance. Full tokens require no Redis context read. A missing, altered
+or unavailable compact context denies access. A revoked parent, closed
+account, withdrawn required grant or disabled target also denies access.
+Redis records age out by TTL. The SQL registry determines revocation.
+
+### Gateway integration
+
+Send the bearer and `X-Infra-Authority` only over verified private TLS
+to the configured Auth API. The authority credential comes from
+`INFRA_WORKLOAD_VERIFIER_TOKEN_FILE`. Keep both internal operations
+unpublished. On shared hostnames, send exactly `{}` to
+`POST /api/v1/internal/deployment/context`. Only HTTP 200 with
+`allowed=true` and the verified `environment`, `deployment` and `shard`
+selects a destination from the local route inventory. Direct routes use
+`POST /api/v1/internal/deployment/verify` with `instance_id`, `environment`,
+`deployment` and the trusted route's `shard` when available. They check
+the bypass permission and any existing token binding.
+
+The internal endpoints and `GET /api/v1/discovery/endpoints/resolve`
+apply the configured gateway rate separately per endpoint and source IP
+after validating the authority. Requests lacking this credential are
+limited to 60/minute per endpoint and IP. Configure trusted proxies
+explicitly. A successful discovery lookup authorizes forwarding the
+matching operation only. Its resource handler must still enforce access.
+
 ## Celestia Nova Gateway Extension (proposal)
 An optional native C++ gateway role for authorized daemons: reverse proxy, dynamic discovery, health-aware load balancing, TLS/mTLS, WebSockets, connection pooling, rate limiting, timeouts, circuit breakers, metrics, tracing and graceful reloads. Evaluate Envoy as an existing proxy and Boost.Asio/Beast, Drogon, OpenSSL, nghttp2 and QUICHE as potential building blocks; benchmark before selecting, review licenses and avoid implementing cryptography or protocols from scratch. Isolate gateway privileges from host orchestration.
 

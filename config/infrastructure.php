@@ -1,6 +1,20 @@
 <?php
 
+// Each comma-separated list is an additional all-of requirement, evaluated at every check.
+$gatewayAccess = [];
+foreach (['environment' => ['production', 'staging', 'development'], 'deployment' => ['release', 'beta', 'alpha', 'testing']] as $kind => $labels) {
+    foreach ($labels as $label) {
+        foreach (['Roles', 'Permissions'] as $grant) {
+            $list = env('INFRA_GATEWAY_'.strtoupper($kind.'_'.$label.'_'.$grant), '');
+            $gatewayAccess[$kind][$label][$grant] = $list === '' ? []
+                : (is_string($list) ? array_map('trim', explode(',', $list)) : null);
+        }
+    }
+}
+
 return [
+    'gateway_access' => $gatewayAccess,
+    'gateway_verifications_per_minute' => env('INFRA_GATEWAY_VERIFICATIONS_PER_MINUTE', 60000),
     'dev_sandbox' => env('INFRA_DEV_SANDBOX'),
     'readiness_enabled' => env('INFRA_AUTH_READINESS_ENABLED', false),
     'auth_shard_identifier' => env('INFRA_BOOT_AUTH_SHARD_ID'),

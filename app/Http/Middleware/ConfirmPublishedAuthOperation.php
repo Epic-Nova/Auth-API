@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\Authentication\RequestBearer;
 use App\Services\BearerTokenService;
 use App\Services\EndpointDiscoveryCatalog;
 use Closure;
@@ -34,7 +35,7 @@ final class ConfirmPublishedAuthOperation
 
         if (! $contract['public']) {
             try {
-                $this->tokens->resolvePayloadFromBearer($request->bearerToken());
+                RequestBearer::resolve($request, $this->tokens);
             } catch (RuntimeException) {
                 abort(401);
             }

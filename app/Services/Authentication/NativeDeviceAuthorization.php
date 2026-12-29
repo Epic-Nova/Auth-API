@@ -207,6 +207,9 @@ final class NativeDeviceAuthorization
 
     private function approvalAudience(array $claims): ?string
     {
+        if (DeploymentTokenAccess::isBound($claims)) {
+            return null;
+        }
         $audience = match ($claims['token_use'] ?? null) {
             PortalAccountAccess::USE => PortalAccountAccess::AUDIENCE,
             NativeDeviceApprovalAccess::USE => NativeDeviceApprovalAccess::AUDIENCE,

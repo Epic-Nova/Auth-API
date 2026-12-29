@@ -17,20 +17,21 @@ use App\Http\Controllers\v1\BanController;
 use App\Http\Controllers\v1\CdnContentAccessController;
 use App\Http\Controllers\v1\CdnReadPolicyController;
 use App\Http\Controllers\v1\CelestiaInstanceController;
+use App\Http\Controllers\v1\DeploymentTokenController;
 use App\Http\Controllers\v1\EndpointDiscoveryController;
-use App\Http\Controllers\v1\StorageCatalogController;
 use App\Http\Controllers\v1\HostedProviderCredentialController;
 use App\Http\Controllers\v1\HostedProviderWorkloadLeaseController;
 use App\Http\Controllers\v1\InternalDeploymentAccessController;
-use App\Http\Controllers\v1\NetworkApplicationController;
-use App\Http\Controllers\v1\NetworkServerProfileController;
 use App\Http\Controllers\v1\NativeDeviceLoginController;
 use App\Http\Controllers\v1\NativeDeviceSessionApprovalController;
+use App\Http\Controllers\v1\NetworkApplicationController;
+use App\Http\Controllers\v1\NetworkServerProfileController;
 use App\Http\Controllers\v1\OAuthClientManagementController;
 use App\Http\Controllers\v1\OAuthController;
 use App\Http\Controllers\v1\ProfileController;
 use App\Http\Controllers\v1\ServerLoginController;
 use App\Http\Controllers\v1\ShardController;
+use App\Http\Controllers\v1\StorageCatalogController;
 use App\Http\Middleware\AuthenticateAccountSettings;
 use App\Services\Authentication\LoginProfileSelection;
 use Illuminate\Support\Facades\Route;
@@ -44,8 +45,12 @@ Route::match(['GET', 'PUT'], '/v1/internal/package-registry/{shard}/{area}', [Se
     ->middleware('throttle:240,1,package-registry-state');
 Route::post('/v1/internal/workload/verify', [ServerLoginController::class, 'verifyInfrastructureAccess'])
     ->middleware('throttle:600,1,workload-verifier');
+Route::post('/v1/authentication/deployment-token', DeploymentTokenController::class)
+    ->middleware('throttle:30,1,deployment-token');
+Route::post('/v1/internal/deployment/context', [InternalDeploymentAccessController::class, 'context'])
+    ->middleware('throttle:deployment-verifier');
 Route::post('/v1/internal/deployment/verify', InternalDeploymentAccessController::class)
-    ->middleware('throttle:600,1,deployment-verifier');
+    ->middleware('throttle:deployment-verifier');
 Route::post('/v1/internal/cdn/verify', CdnContentAccessController::class)
     ->middleware('throttle:600,1,cdn-verifier');
 Route::post('/v1/internal/cdn/verify-batch', [CdnContentAccessController::class, 'batch'])
@@ -113,10 +118,11 @@ Route::prefix('v1/account/settings')->controller(AccountSettingsController::clas
         Route::delete('/providers/{provider}/enrollment', 'disableEnrollment');
     });
 
+Route::get('/v1/discovery/endpoints/resolve', [EndpointDiscoveryController::class, 'resolve'])
+    ->middleware('throttle:deployment-verifier')->name('discovery.endpoints.resolve');
 Route::prefix('v1/discovery/endpoints')->controller(EndpointDiscoveryController::class)
     ->middleware('throttle:60,1,endpoint-discovery')->group(function (): void {
         Route::get('/', 'index')->name('discovery.endpoints.index');
-        Route::get('/resolve', 'resolve')->name('discovery.endpoints.resolve');
         Route::get('/{operation}', 'show')
             ->where('operation', '[a-z][a-z0-9-]{0,31}(?:\.[a-z][a-z0-9-]{0,31}){1,4}')
             ->name('discovery.endpoints.show');

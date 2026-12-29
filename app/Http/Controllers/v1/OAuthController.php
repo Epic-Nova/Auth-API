@@ -8,6 +8,7 @@ use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\IssuedToken;
 use App\Models\Authentication\OAuthClient;
 use App\Models\Authentication\OAuthDeviceAuthorization;
+use App\Services\Authentication\DeploymentTokenAccess;
 use App\Services\BearerTokenService;
 use App\Traits\IssuedTokenTrait;
 use App\Traits\LoginTokenTrait;
@@ -112,6 +113,10 @@ class OAuthController extends Controller
 
         try {
             $payload = $this->verifyAndDecodeToken($validated['token']);
+            if (DeploymentTokenAccess::isBound($payload)) {
+                // Deployment tokens require a live parent session and a verified target, outside OAuth introspection.
+                return response()->json(['active' => false]);
+            }
             $issuedToken = IssuedToken::query()->find($payload['jti'] ?? null);
             $active = $issuedToken && ! $issuedToken->isWorkload() && $issuedToken->TokenState === 'Active' && ! $issuedToken->TokenExpiry->isPast();
 

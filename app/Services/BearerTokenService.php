@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Authentication\IssuedToken;
 use App\Models\Authentication\Server;
 use App\Models\Authorisation\BannedAuthenticatable;
+use App\Services\Authentication\DeploymentTokenAccess;
 use App\Services\Authentication\NativeDeviceApprovalAccess;
 use App\Services\Authentication\NativeOperatorAccess;
 use App\Services\Authentication\PortalAccountAccess;
@@ -88,6 +89,14 @@ class BearerTokenService
             && in_array('account_id:'.$account, $payload['sub'], true)
             && BannedAuthenticatable::blocksGlobalAccess($account)) {
             throw new RuntimeException('Account access is restricted.');
+        }
+
+        if ($type === DeploymentTokenAccess::JWT_TYPE || DeploymentTokenAccess::isBound($payload) || ($payload['token_use'] ?? null) === DeploymentTokenAccess::USE) {
+            if ($type !== DeploymentTokenAccess::JWT_TYPE || $workloadAudience !== null) {
+                throw new RuntimeException('Invalid deployment credential type.');
+            }
+
+            return app(DeploymentTokenAccess::class)->verify($payload, $issuedToken);
         }
 
         if ($type === NativeDeviceApprovalAccess::JWT_TYPE || ($payload['token_use'] ?? null) === NativeDeviceApprovalAccess::USE) {
