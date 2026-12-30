@@ -102,7 +102,7 @@ final class NativeOperatorAccess
 
     public static function allowsAuthOperation(string $operation): bool
     {
-        if (in_array($operation, ['authentication.logout', 'authentication.validate'], true)) {
+        if (in_array($operation, ['authentication.logout', 'authentication.validate', 'network-admin.mesh.snapshot'], true)) {
             return true;
         }
         foreach (AuthDashboardSchema::document()['sections'] as $section) {
@@ -122,7 +122,14 @@ final class NativeOperatorAccess
         }
         $method = $request->method();
         $uri = $route->uri();
-        if ($method === 'GET' && in_array($uri, ['api/v1/discovery/endpoints', 'api/v1/discovery/endpoints/{operation}'], true)) {
+        if ($method === 'POST' && $uri === 'api/v1/internal/deployment/context') {
+            return DeploymentPolicy::trustedGateway($request);
+        }
+        // The gateway first resolves the published route. The resolver also
+        // checks the target operation against this native client's allowlist.
+        if ($method === 'GET' && in_array($uri, [
+            'api/v1/discovery/endpoints', 'api/v1/discovery/endpoints/{operation}', 'api/v1/discovery/endpoints/resolve',
+        ], true)) {
             return $request->query('dashboard') !== 'storage';
         }
         if ($method === 'POST' && in_array($uri, ['api/v1/internal/cdn/verify', 'api/v1/internal/cdn/verify-batch'], true)) {

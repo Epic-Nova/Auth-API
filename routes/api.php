@@ -59,6 +59,8 @@ Route::post('/v1/internal/authentication-providers/credentials', HostedProviderC
     ->middleware('throttle:120,1,hosted-provider-credentials');
 Route::post('/v1/internal/authentication-providers/workload-lease', HostedProviderWorkloadLeaseController::class)
     ->middleware('throttle:60,1,hosted-provider-workload-lease');
+Route::get('/v1/network-admin/mesh/snapshot', [CelestiaInstanceController::class, 'operatorSnapshot'])
+    ->middleware(['auth.bearer', 'throttle:60,1,native-mesh-snapshot']);
 Route::get('/v1/network-admin/applications', [NetworkApplicationController::class, 'index'])
     ->middleware(['throttle:60,1,owned-applications', 'auth.bearer']);
 Route::match(['GET', 'PUT'], '/v1/network-admin/applications/{application}/scaling', [NetworkApplicationController::class, 'scaling'])

@@ -1,20 +1,26 @@
 <?php
 
+use App\Models\Authentication\Account;
 use App\Models\Authentication\AttachableData;
 use App\Models\Authentication\AttachedData;
+use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\Server;
+use App\Models\Authorisation\AuthenticatableRoleReference;
 use App\Models\Authorisation\Permission;
 use App\Models\Authorisation\Role;
 use App\Models\Authorisation\Scope;
+use App\Services\Authentication\NativeOperatorAccess;
 use App\Services\BearerTokenService;
 use App\Services\EndpointSchemaManifest;
 use App\Services\EndpointSchemaPublication;
 use App\Services\NetworkApplicationOwnership;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Jose\Component\KeyManagement\JWKFactory;
 
 beforeEach(function () {
     $database = ['driver' => 'sqlite', 'database' => ':memory:', 'foreign_key_constraints' => true];
@@ -487,4 +493,78 @@ test('publishes the server profile parent and the shard help content with the da
         ->and($sections['server-profiles']['label'])->toBe('Server Shard Profiles')
         ->and($sections['shards']['help']['paragraphs'])->toHaveCount(3)
         ->and($sections['shards']['help']['title'])->toBe('Shard profiles and server shard profiles');
+});
+
+test('native network role validation resolves through the gateway and reflects live revocation', function (): void {
+    DB::usingConnection('AuthConnection', function (): void {
+        foreach (['2026_05_18_230608_create_accounts_table.php', '2026_05_18_230621_create_issued_tokens_table.php'] as $file) {
+            (require database_path('migrations/AuthConnection/'.$file))->up();
+        }
+    });
+    DB::usingConnection('RestrictionsConnection', function (): void {
+        foreach (glob(database_path('migrations/RestrictionsConnection/2026_05_18_2306*.php')) as $file) {
+            if (! str_ends_with($file, '_create_shards_table.php')) {
+                (require $file)->up();
+            }
+        }
+    });
+    $server = endpointPublicationServer();
+    $server->forceFill(['PublicRoutePrefix' => 'auth'])->save();
+    $this->artisan('nova:publish-api-schema')->assertSuccessful();
+    config(['auth.jwk' => JWKFactory::createRSAKey(2048, ['alg' => 'PS512', 'use' => 'sig', 'kid' => 'operator-test'])->all()]);
+    $account = (string) Str::uuid();
+    Authenticatable::query()->create(['AuthenticatableIdentifier' => $account, 'AuthenticatableType' => 'Account']);
+    Account::query()->create(['AccountIdentifier' => $account, 'Region' => 'Europe']);
+    Role::query()->firstOrCreate(['RoleIdentifier' => NetworkApplicationOwnership::ROLE]);
+    $assignment = AuthenticatableRoleReference::query()->create([
+        'AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid(),
+        'AuthenticatableIdentifier' => $account,
+        'RoleIdentifier' => NetworkApplicationOwnership::ROLE,
+    ]);
+    $token = app(NativeOperatorAccess::class)->issue($account, [
+        'Roles' => [NetworkApplicationOwnership::ROLE], 'Permissions' => [],
+    ])['access_token'];
+
+    $resolve = '/api/v1/discovery/endpoints/resolve?';
+    $path = '/api/v1/authentication/validate';
+    $operation = 'X-Epic-Nova-Auth-Operation';
+    $this->withToken($token)->getJson($resolve.http_build_query(['method' => 'POST', 'path' => $path]))
+        ->assertOk()->assertJsonPath('forward_bearer', true)->assertJsonPath('data.operation', 'authentication.validate');
+    $this->getJson($resolve.http_build_query(['method' => 'DELETE', 'path' => '/api/v1/authentication/revoke']))->assertNotFound();
+    $this->postJson($path)->assertUnauthorized();
+    $this->postJson($path, [], [$operation => 'authentication.validate'])
+        ->assertOk()->assertHeader($operation, 'authentication.validate')->assertJsonPath('valid', true)
+        ->assertJsonPath('payload.Roles', [NetworkApplicationOwnership::ROLE]);
+    $snapshot = '/api/v1/network-admin/mesh/snapshot';
+    $binding = [$operation => 'network-admin.mesh.snapshot'];
+    $this->getJson($resolve.http_build_query(['method' => 'GET', 'path' => $snapshot]))
+        ->assertOk()->assertJsonPath('forward_bearer', true)->assertJsonPath('data.operation', 'network-admin.mesh.snapshot');
+    $this->getJson($snapshot)->assertUnauthorized();
+    $this->getJson('/api/v1/celestia-instances/election')->assertUnauthorized();
+    $node = ['instance_id' => 'edge-a', 'health' => 'healthy', 'expires_at' => now()->addMinute()->toIso8601String()];
+    Cache::put('celestia:mesh:v2:instances', ['edge-a' => now()->timestamp + 60], 60);
+    Cache::put('celestia:mesh:v2:instance:edge-a', $node + ['mesh_endpoint' => 'https://private', 'capabilities' => ['mesh.primary']], 60);
+    $this->getJson($snapshot, $binding)->assertOk()->assertHeader($operation, 'network-admin.mesh.snapshot')
+        ->assertJsonPath('instances', [$node])->assertJsonMissingPath('instances.0.mesh_endpoint')
+        ->assertJsonMissingPath('instances.0.capabilities');
+    $gateway = tempnam(sys_get_temp_dir(), 'native-verifier');
+    $secret = Str::random(43);
+    file_put_contents($gateway, $secret);
+    config(['infrastructure.workload_verifier_token_file' => $gateway]);
+    $context = fn (string $credential, string $authority) => $this->call('POST', '/api/v1/internal/deployment/context', [], [], [], [
+        'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json',
+        'HTTP_AUTHORIZATION' => 'Bearer '.$credential, 'HTTP_X_INFRA_AUTHORITY' => $authority,
+    ], '{}');
+    try {
+        $context($token, 'invalid')->assertForbidden();
+        $context('invalid', $secret)->assertUnauthorized();
+        $context($token, $secret)->assertOk()->assertExactJson(['allowed' => true, 'native_operator' => true]);
+        $assignment->delete();
+        $context($token, $secret)->assertForbidden();
+        $this->getJson($snapshot, $binding)->assertForbidden();
+    } finally {
+        unlink($gateway);
+    }
+    $this->postJson($path, [], [$operation => 'authentication.validate'])
+        ->assertOk()->assertJsonPath('payload.Roles', []);
 });

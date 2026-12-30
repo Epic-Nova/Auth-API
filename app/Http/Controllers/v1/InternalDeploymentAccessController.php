@@ -5,7 +5,9 @@ namespace App\Http\Controllers\v1;
 use App\Http\Controllers\Controller;
 use App\Services\Authentication\DeploymentPolicy;
 use App\Services\Authentication\DeploymentTokenAccess;
+use App\Services\Authentication\NativeOperatorAccess;
 use App\Services\BearerTokenService;
+use App\Services\NetworkApplicationOwnership;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -29,6 +31,15 @@ final class InternalDeploymentAccessController extends Controller
             $claims = $this->access->authenticate($request, $this->tokens);
         } catch (RuntimeException $exception) {
             return $this->failure($exception);
+        }
+        // Native clients connect to the chosen network's own operator API.
+        // They never select a deployment or qualify for a direct instance bypass.
+        if (NativeOperatorAccess::recognizes($claims)) {
+            if (! in_array(NetworkApplicationOwnership::ROLE, $claims['Roles'], true)) {
+                return $this->decision(403);
+            }
+
+            return response()->json(['allowed' => true, 'native_operator' => true], 200, ['Cache-Control' => 'no-store']);
         }
         if (! DeploymentTokenAccess::isBound($claims)) {
             return $this->decision(403);

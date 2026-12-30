@@ -6,9 +6,11 @@ use App\Http\Controllers\CapabilityDiscoveryController;
 use App\Http\Controllers\Controller;
 use App\Models\Authentication\OAuthClient;
 use App\Models\Authentication\Server;
+use App\Services\Authentication\NativeOperatorAccess;
 use App\Services\Authentication\ProviderMeshPrincipal;
 use App\Services\BearerTokenService;
 use App\Services\MeshPrimaryElection;
+use App\Services\NetworkApplicationOwnership;
 use App\Services\PackageRegistryState;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -26,7 +28,10 @@ class CelestiaInstanceController extends Controller
     /** @required-permission mesh.registry.read */
     public function index(Request $request, BearerTokenService $tokens): JsonResponse
     {
-        if (! $this->allows($request, $tokens, 'mesh.registry.read')) return response()->json(['error' => 'forbidden'], 403);
+        if (! $this->allows($request, $tokens, 'mesh.registry.read')) {
+            return response()->json(['error' => 'forbidden'], 403);
+        }
+
         return response()->json([
             'feature' => 'celestia-instances', 'version' => 'v1',
             'capabilities' => CapabilityDiscoveryController::getCapabilitiesForFeature('v1', 'celestia-instances'),
@@ -88,12 +93,33 @@ class CelestiaInstanceController extends Controller
     /** @required-permission mesh.registry.read */
     public function election(Request $request, BearerTokenService $tokens, MeshPrimaryElection $election): JsonResponse
     {
-        if (! $this->allows($request, $tokens, 'mesh.registry.read')) return response()->json(['error' => 'forbidden'], 403);
+        if (! $this->allows($request, $tokens, 'mesh.registry.read')) {
+            return response()->json(['error' => 'forbidden'], 403);
+        }
         $instances = $this->activeInstances();
 
         return response()->json([
             'instances' => $instances,
             'policy' => config('celestia.mesh.election'),
+            'election' => $election->snapshot($instances),
+        ], headers: ['Cache-Control' => 'no-store']);
+    }
+
+    /** A native administrator can observe membership without a service credential. */
+    public function operatorSnapshot(Request $request, MeshPrimaryElection $election, NetworkApplicationOwnership $accounts): JsonResponse
+    {
+        $claims = $request->attributes->get('bearer_payload', []);
+        if (! NativeOperatorAccess::recognizes($claims) || $accounts->verifiedOwner($claims) === null) {
+            return response()->json(['error' => 'forbidden'], 403, ['Cache-Control' => 'no-store']);
+        }
+
+        $instances = $this->activeInstances();
+
+        return response()->json([
+            'instances' => array_map(static fn (array $row): array => array_intersect_key($row, [
+                'instance_id' => true, 'health' => true, 'expires_at' => true,
+            ]), $instances),
+            'policy' => ['minimum_quorum' => config('celestia.mesh.election.minimum_quorum')],
             'election' => $election->snapshot($instances),
         ], headers: ['Cache-Control' => 'no-store']);
     }
@@ -144,7 +170,10 @@ class CelestiaInstanceController extends Controller
     /** @required-permission celestia.update.read */
     public function updateManifest(Request $request, BearerTokenService $tokens): JsonResponse
     {
-        if (! $this->allows($request, $tokens, 'celestia.update.read')) return response()->json(['error' => 'forbidden'], 403);
+        if (! $this->allows($request, $tokens, 'celestia.update.read')) {
+            return response()->json(['error' => 'forbidden'], 403);
+        }
+
         return response()->json(['update' => config('celestia.updates')]);
     }
 
@@ -205,8 +234,12 @@ class CelestiaInstanceController extends Controller
 
     private function allows(Request $request, BearerTokenService $tokens, string $scope): bool
     {
-        try { $payload = $tokens->resolvePayloadFromBearer($request->bearerToken()); }
-        catch (Throwable) { return false; }
+        try {
+            $payload = $tokens->resolvePayloadFromBearer($request->bearerToken());
+        } catch (Throwable) {
+            return false;
+        }
+
         return in_array($scope, $payload['Scopes'] ?? [], true)
             && (in_array($scope, $payload['Permissions'] ?? [], true) || ProviderMeshPrincipal::allows($payload, $scope));
     }

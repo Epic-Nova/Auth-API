@@ -113,6 +113,25 @@ for a Shard already present in both the signed and current audiences.
 Workload, refresh, native operator and already exchanged credentials
 cannot be exchanged here.
 
+### Native Celestia administrators
+
+Publish the Auth schema with `php artisan nova:publish-api-schema` after
+upgrading. Aegis uses Nova ID device approval with PKCE and a five-minute
+operator token. A trusted ingress may request the deployment context of a
+native operator. Auth verifies the registered token, live account and
+`com.epicnova.roles.network-administrator` membership. Only a successful
+check yields `{"allowed":true,"native_operator":true}`. This selects the
+network's default Auth or CDN service on the main gateway hostname.
+It grants no deployment selection, direct instance access or service identity.
+
+The published `GET /api/auth/v1/network-admin/mesh/snapshot` operation
+requires the native administrator role on every call. It exposes instance
+IDs, health, lease expiry and election information. Internal endpoints and
+capabilities stay private. The service-only election API keeps its original
+permission and scope checks.
+
+### Deployment token storage
+
 | Mode | Signed PS512 token | Redis key `gateway:token:<jti>` |
 | --- | --- | --- |
 | Default or `false` | Environment, Deployment, Shard, Scopes, Roles, Permissions and session claims | Account ID only, for tracking |

@@ -121,6 +121,8 @@ final class EndpointSchemaManifest
                 pathFields: ['id' => 'string'], returns: self::status()),
             'network-admin.applications.list' => self::entry('GET', '/api/v1/network-admin/applications', 'List Applications and bound Shards owned by the verified network administrator Account.',
                 auth: true, optionalQuery: $pagination, returns: ['schema_version' => 'integer', 'data' => 'array', 'pagination' => 'object']),
+            'network-admin.mesh.snapshot' => self::entry('GET', '/api/v1/network-admin/mesh/snapshot', 'Read node health, lease expiry and election status as a native network administrator.',
+                auth: true, returns: ['instances' => 'array', 'policy' => 'object']),
             'authentication.bootstrap' => self::entry('GET', '/api/v1/authentication/bootstrap', 'Read the Nova ID sign-in experience and rendering options.',
                 optionalQuery: ['tenant' => 'string'], returns: ['contract_version' => 'string', 'tenant' => 'string', 'sign_in' => 'object',
                     'registration' => 'object', 'rendering' => 'object']),
