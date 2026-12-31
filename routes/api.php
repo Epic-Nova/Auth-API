@@ -28,6 +28,7 @@ use App\Http\Controllers\v1\NetworkApplicationController;
 use App\Http\Controllers\v1\NetworkServerProfileController;
 use App\Http\Controllers\v1\OAuthClientManagementController;
 use App\Http\Controllers\v1\OAuthController;
+use App\Http\Controllers\v1\OwnerReservationController;
 use App\Http\Controllers\v1\ProfileController;
 use App\Http\Controllers\v1\ServerLoginController;
 use App\Http\Controllers\v1\ShardController;
@@ -82,6 +83,10 @@ Route::get('/v1/authentication/bootstrap', [AuthenticationBootstrapController::c
     ->middleware('throttle:60,1,nova-auth-bootstrap');
 Route::get('/v1/authentication-providers/contracts', [AuthenticationProviderContractController::class, 'index'])
     ->middleware('throttle:60,1,nova-auth-contracts');
+Route::post('/v1/authentication/reservations/check', [OwnerReservationController::class, 'check'])
+    ->middleware('throttle:30,1,owner-check');
+Route::post('/v1/authentication/reservations/claim', [OwnerReservationController::class, 'claim'])
+    ->middleware('throttle:10,1,owner-claim');
 Route::post('/v1/authentication/challenges', [AuthenticationChallengeController::class, 'start'])
     ->middleware('throttle:10,1,nova-auth-start');
 Route::post('/v1/authentication/challenges/{challengeId}/steps/{stepId}', [AuthenticationChallengeController::class, 'submit'])

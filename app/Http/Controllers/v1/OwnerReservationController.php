@@ -1,0 +1,28 @@
+<?php
+
+namespace App\Http\Controllers\v1;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\v1\OwnerReservationRequest;
+use App\Services\Authentication\OwnerReservation;
+use Illuminate\Http\JsonResponse;
+use Throwable;
+
+final class OwnerReservationController extends Controller
+{
+    public function check(OwnerReservationRequest $request, OwnerReservation $reservation): JsonResponse
+    {
+        return response()->json(['reserved' => $reservation->available($request->validated('identifier'))], 200, ['Cache-Control' => 'no-store']);
+    }
+
+    public function claim(OwnerReservationRequest $request, OwnerReservation $reservation): JsonResponse
+    {
+        try {
+            $claimed = $reservation->claim($request->validated('identifier'), $request->validated('code'), $request->validated('password'));
+        } catch (Throwable) {
+            return response()->json(['claimed' => false], 503, ['Cache-Control' => 'no-store']);
+        }
+
+        return response()->json(['claimed' => $claimed], $claimed ? 200 : 422, ['Cache-Control' => 'no-store']);
+    }
+}

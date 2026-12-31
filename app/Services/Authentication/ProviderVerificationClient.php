@@ -65,6 +65,17 @@ final class ProviderVerificationClient
         #[\SensitiveParameter] string $password,
     ): ?string {
         $data = $this->passwordAction('recovery.prepare_document', ['token' => $token, 'expected_digest' => $expectedDigest, 'password' => $password]);
+
+        return $this->preparedPassword($data);
+    }
+
+    public function preparePassword(#[\SensitiveParameter] string $password): ?string
+    {
+        return $this->preparedPassword($this->passwordAction('credential.prepare', ['password' => $password]));
+    }
+
+    private function preparedPassword(#[\SensitiveParameter] array $data): ?string
+    {
         if (count($data) !== 2 || ! is_bool($data['valid'] ?? null) || ! array_key_exists('replacement_document', $data)) {
             throw new ProviderVerificationUnavailable;
         }

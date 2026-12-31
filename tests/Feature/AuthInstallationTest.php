@@ -16,17 +16,21 @@ use App\Models\Authorisation\Shard;
 use App\Models\Authorisation\ShardVpnAccess;
 use App\Services\AttachmentAccess;
 use App\Services\Authentication\DeploymentPolicy;
+use App\Services\Authentication\OwnerReservation;
 use App\Services\Authentication\ProviderContractRelease;
 use App\Services\EndpointSchemaManifest;
 use App\Services\EndpointSchemaPublication;
 use App\Services\ServerWorkloadPrivileges;
 use Database\Seeders\VpnProfileDefinitionSeeder;
+use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\Schema\Grammars\SQLiteGrammar;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Fluent;
 use Illuminate\Support\Str;
+use Symfony\Component\Console\Tester\CommandTester;
 
 beforeEach(function (): void {
     $database = ['driver' => 'sqlite', 'database' => ':memory:', 'foreign_key_constraints' => true];
@@ -187,5 +191,83 @@ test('the configured workload gets only its audience and repeated setup preserve
         $this->artisan('infra:install-auth', ['--with-profile' => true])->assertFailed();
     } finally {
         unlink($file);
+    }
+});
+
+test('only a reserved owner can finish the initial network administrator login', function (): void {
+    $id = (string) Str::uuid();
+    $account = (string) Str::uuid();
+    $secret = Str::random(43);
+    $email = 'owner@example.test';
+    $paths = [];
+    foreach (['INFRA_PORTAL_NOVA_ID_CLIENT_ID_FILE' => $id, 'INFRA_PORTAL_NOVA_ID_CLIENT_SECRET_FILE' => $secret] as $name => $value) {
+        $paths[$name] = tempnam(sys_get_temp_dir(), 'reservation-');
+        file_put_contents($paths[$name], $value);
+        putenv($name.'='.$paths[$name]);
+    }
+    config([
+        'app.key' => 'base64:'.base64_encode(random_bytes(32)),
+        'authentication-providers.providers' => array_map(fn ($package) => $package['contract'], config('authentication-providers.hosted_packages')),
+        'authentication-providers.gateway.origin' => 'https://gateway.fixture',
+        'authentication-providers.gateway.token_file' => $paths['INFRA_PORTAL_NOVA_ID_CLIENT_SECRET_FILE'],
+    ]);
+    try {
+        $this->artisan('infra:install-auth')->assertSuccessful();
+        $this->artisan('infra:seed-portal-nova-id-client')->assertSuccessful();
+        $check = '/api/v1/authentication/reservations/check';
+        $claim = '/api/v1/authentication/reservations/claim';
+        $client = ['client_id' => $id, 'client_secret' => $secret, 'identifier' => $email];
+        $this->postJson($check, ['client_secret' => Str::random(43)] + $client)->assertForbidden();
+        $this->postJson($check, $client)->assertOk()->assertExactJson(['reserved' => false]);
+        $tester = new CommandTester(app(Kernel::class)->all()['infra:reserve-owner']);
+        $tester->setInputs([$email]);
+        expect($tester->execute(['--network' => 'infra.auth-api', '--account' => $account]))->toBe(0);
+        $initial = trim($tester->getDisplay());
+        expect($initial)->toMatch('/^\d{10}$/D');
+        expect(Account::count())->toBe(0)->and(AuthenticatableRoleReference::count())->toBe(0);
+        $this->postJson($check, $client)->assertOk()->assertExactJson(['reserved' => true]);
+        $service = app(OwnerReservation::class);
+        expect(fn () => $service->reserve('infra.auth-api', (string) Str::uuid(), $email))->toThrow(RuntimeException::class);
+        expect(fn () => $service->reserve('infra.auth-api', $account, 'other@example.test'))->toThrow(RuntimeException::class);
+        $password = 'fixture-password-only';
+        $service->reserve('infra.auth-api', $account, $email);
+        for ($i = 0; $i < 5; $i++) {
+            $this->postJson($claim, $client + ['code' => $initial, 'password' => $password])->assertUnprocessable();
+        }
+        expect($service->available($email))->toBeFalse();
+        $service->reserve('infra.auth-api', $account, $email);
+        $this->travel(31)->minutes();
+        expect($service->available($email))->toBeFalse();
+        $this->travelBack();
+        $code = $service->reserve('infra.auth-api', $account, $email);
+        $payload = $client + ['code' => $code, 'password' => $password];
+        $this->postJson($claim, ['identifier' => 'other@example.test'] + $payload)->assertUnprocessable();
+        Http::fake([
+            'https://gateway.fixture/providers/v1/action' => fn ($request) => Http::response(match ($request['action']) {
+                'credential.prepare' => ['valid' => true, 'replacement_document' => '{"fixture":"credential"}'],
+            }),
+            'https://gateway.fixture/providers/v1/verify' => fn ($request) => Http::response([
+                'verified' => $request['fields']['credential_document'] === '{"fixture":"credential"}' && $request['fields']['password'] === $password,
+                'replacement_document' => null,
+            ]),
+        ]);
+        $this->postJson($claim, $payload)->assertOk()->assertExactJson(['claimed' => true]);
+        $this->postJson($claim, $payload)->assertUnprocessable();
+        expect($service->available($email))->toBeFalse();
+        expect(fn () => $service->reserve('infra.auth-api', $account, $email))->toThrow(RuntimeException::class);
+        expect(Account::sole()->getKey())->toBe($account)
+            ->and(AuthenticatableRoleReference::sole()->RoleIdentifier)->toBe('com.epicnova.roles.network-administrator')
+            ->and(DB::connection('AuthConnection')->table('OwnerReservations')->sole()->CodeMac)->toBeNull();
+        $challenge = $this->postJson('/api/v1/authentication/challenges', [
+            'client_id' => $id, 'identifier' => $email, 'provider_id' => 'com.epicnova.authentication_provider.password',
+        ])->assertCreated()->json();
+        $this->postJson('/api/v1/authentication/challenges/'.$challenge['challenge_id'].'/steps/password', [
+            'client_id' => $id, 'submission_nonce' => $challenge['submission_nonce'], 'fields' => ['password' => $password],
+        ])->assertOk()->assertJsonPath('status', 'complete');
+    } finally {
+        foreach ($paths as $name => $file) {
+            putenv($name);
+            unlink($file);
+        }
     }
 });

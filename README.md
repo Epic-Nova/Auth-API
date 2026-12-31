@@ -23,6 +23,16 @@ Composer setup uses `--generate-missing-key` to initialize an empty local `APP_K
 
 The seed creates no Accounts, OAuth secrets or user grants. Provision the Portal client separately using `infra:seed-portal-nova-id-client` with its mounted ID and secret files. Before issuing [Gateway deployment tokens](docs/ECOSYSTEM.md#gateway-deployment-tokens), provide the external PS512 signing key (`INFRA_AUTH_JWK_FILE`), shared verifier credential (`INFRA_WORKLOAD_VERIFIER_TOKEN_FILE`) and private Redis cache. Both full and minimized tokens use Redis.
 
+## First network owner
+
+On a fresh Auth database run the existing installer and Portal client seed. Celestia then invokes `php artisan infra:reserve-owner --network=infra.auth-api --account=<owner-uuid-v4>` privately on the primary, sending the operator-confirmed email on stdin. The shard must match `INFRA_BOOT_AUTH_SHARD_ID`. Use a separate owner UUID from the Auth application UUID. Never record the command output in installation logs.
+
+The command returns one ten-digit string, including any leading zeroes. The code expires after 30 minutes or five incorrect submissions. Only a keyed digest is persisted. Repeating the command with the same unclaimed identity rotates the code. A different identity, an existing Account or a consumed reservation blocks this bootstrap operation.
+
+The VPN Portal backend submits JSON with `client_id`, `client_secret` and `identifier` to `POST /api/v1/authentication/reservations/check`. A `reserved` result enables the registration form. Submit the same fields plus `code` and `password` (12–72 characters, at most 72 bytes) to `POST /api/v1/authentication/reservations/claim`. Keep both operations on the private backend since they identify pending reservations. The browser never receives the OAuth client secret.
+
+Successful redemption trusts the operator-confirmed email, uses the hosted password provider’s `credential.prepare` action, creates a Europe-region Account and assigns only `com.epicnova.roles.network-administrator`. The client must then complete normal Nova ID login. Role storage uses the separate Restrictions connection. Its idempotent grant precedes the final Auth commit, so retry an interrupted claim with the same identity. A failed Auth commit can leave a role reference without an active Account.
+
 ## Server login
 
 Server workloads use a registered application identity and receive an encrypted token for one Celestia deployment lifetime. The [server-login implementation notes](docs/SERVER-LOGIN-TODO.md) cover the existing database upgrade and the Celestia integration. The [ecosystem overview](docs/ECOSYSTEM.md#next-milestone-server-login) describes where it fits.
