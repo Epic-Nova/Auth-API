@@ -14,6 +14,7 @@ return [
     |
     */
 
+    'novaverse_registration_client' => env('NOVAVERSE_REGISTRATION_CLIENT_ID'),
     'novaverse_inbox_clients' => array_values(array_filter(array_map('trim', explode(',', (string) env('NOVAVERSE_INBOX_CLIENT_IDS', ''))))),
 
     'postmark' => [

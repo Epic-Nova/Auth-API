@@ -139,3 +139,23 @@ test('reads and updates a role’s direct relationships with existing administra
     $this->patchJson($path, ['permission_identifiers' => []])->assertOk()
         ->assertJsonPath('role.permission_identifiers', [])->assertJsonPath('role.shard_identifiers', ['test.shard']);
 });
+
+test('editor pages are ordered and searchable across the complete access catalogue', function () {
+    foreach (['deploy_rw', 'deploy_r', 'deployXrw', 'deploy_w'] as $name) {
+        Permission::query()->create(['PermissionIdentifier' => $name, 'bIsActive' => true]);
+        Role::query()->create(['RoleIdentifier' => $name]);
+    }
+    foreach (['list-permission' => 'permissions', 'list' => 'roles'] as $suffix => $key) {
+        $url = '/api/v1/authorisation/'.$suffix;
+        $column = $key === 'roles' ? 'RoleIdentifier' : 'PermissionIdentifier';
+        $this->getJson($url)->assertOk()->assertJsonCount(4, $key)->assertJsonMissingPath('pagination');
+        $this->getJson($url.'?page=2&per_page=1&search=DEPLOY_')->assertOk()
+            ->assertJsonPath('pagination.total', 3)->assertJsonPath('pagination.page', 2)
+            ->assertJsonPath('pagination.per_page', 1)->assertJsonCount(1, $key)
+            ->assertJsonPath($key.'.0.'.$column, 'deploy_rw');
+        $this->getJson($url.'?search=%25')->assertOk()->assertJsonPath('pagination.total', 0);
+        $this->getJson($url.'?page=0')->assertUnprocessable();
+        $this->getJson($url.'?per_page=51')->assertUnprocessable();
+    }
+    $this->getJson('/api/v1/authorisation/list-scope?page=1')->assertOk()->assertJsonPath('pagination.total', 0);
+});

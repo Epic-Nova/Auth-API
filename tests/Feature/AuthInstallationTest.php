@@ -294,7 +294,9 @@ test('only a reserved owner can finish the initial network administrator login',
         }
         $this->artisan('auth:permissions --sync')->assertSuccessful();
         $this->artisan('nova:publish-api-schema')->assertSuccessful();
-        $this->artisan('infra:owner-menus', $input)->assertSuccessful();
+        $this->artisan('infra:owner-menus', $input)->expectsOutput('Session management: not granted')->assertSuccessful();
+        $this->artisan('infra:owner-menus', $input + ['--grant-session-management' => true])->assertFailed();
+        $this->artisan('infra:owner-menus', $input + ['--grant-data-management' => true])->assertFailed();
         expect(AuthenticatableRoleReference::where('AuthenticatableIdentifier', $account)->count())->toBe(1);
         $this->artisan('infra:owner-menus', ['--account' => (string) Str::uuid(), '--grant-platform-admin' => true])->assertFailed();
         $tokens = $this->mock(BearerTokenService::class);
@@ -314,6 +316,15 @@ test('only a reserved owner can finish the initial network administrator login',
         expect(AuthenticatableRoleReference::where('AuthenticatableIdentifier', $account)->count())->toBe(2);
         $this->getJson($discovery)->assertOk()->assertJsonPath('dashboard_access', 'platform-admin')
             ->assertJsonFragment(['id' => 'invitations'])->assertJsonFragment(['operation' => 'accounts.invitations.issue']);
+        $this->artisan('infra:owner-menus', $input + ['--grant-session-management' => true, '--grant-data-management' => true])->assertFailed();
+        $this->artisan('infra:owner-menus', $input + ['--grant-session-management' => true])
+            ->expectsOutput('Session management: granted')->expectsOutput('Data management: not granted')->assertSuccessful();
+        foreach ([1, 2] as $attempt) {
+            $this->artisan('infra:owner-menus', $input + ['--grant-data-management' => true])
+                ->expectsOutput('Data management: granted')->assertSuccessful();
+        }
+        expect(AuthenticatablePermissionReference::where('AuthenticatableIdentifier', $account)->count())->toBe(2)
+            ->and(AuthenticatableRoleReference::where('AuthenticatableIdentifier', $account)->count())->toBe(3);
         $invite = ['email' => 'teammate@example.test', 'roles' => ['com.epicnova.roles.employee', 'com.epicnova.roles.developer']];
         $this->postJson($path, ['roles' => ['com.epicnova.roles.admin']] + $invite)->assertUnprocessable();
         $this->postJson($path, ['email' => $email] + $invite)->assertConflict();
@@ -340,6 +351,22 @@ test('only a reserved owner can finish the initial network administrator login',
             ->and(DB::connection('AuthConnection')->table('AccountInvitations')->count())->toBe(0)
             ->and(Account::count())->toBe(2);
         $this->withToken('admin')->postJson($path, $replace)->assertConflict();
+        $newEmail = 'outside@example.test';
+        $ticket = $this->postJson($path, ['email' => $newEmail, 'roles' => []])->assertCreated()->json();
+        $site = (string) Str::uuid();
+        OAuthClient::query()->create([
+            'OAuthClientIdentifier' => $site, 'ClientName' => 'NovaVerse fixture',
+            'ClientSecretHash' => bcrypt('website-test'), 'AllowedScopes' => [],
+            'AllowedAudiences' => [], 'IsActive' => true,
+        ]);
+        $external = '/api/v1/internal/novaverse/invitations/claim';
+        $args = ['identifier' => $newEmail, 'code' => $ticket['code'], 'password' => $password];
+        $this->withoutToken()->withBasicAuth($site, 'website-test')->postJson($external, $args)->assertForbidden();
+        config(['services.novaverse_registration_client' => $site]);
+        $this->withBasicAuth($site, 'website-test')->postJson($external, $args)
+            ->assertOk()->assertExactJson(['claimed' => true]);
+        $this->postJson($external, $args)->assertUnprocessable();
+        $this->postJson($claim, $args)->assertForbidden();
     } finally {
         foreach ($paths as $name => $file) {
             putenv($name);

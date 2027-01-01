@@ -46,6 +46,8 @@ Route::get('/v1/server-login/profile/{shard}', [ServerLoginController::class, 'p
 Route::match(['GET', 'PUT'], '/v1/internal/package-registry/{shard}/{area}', [ServerLoginController::class, 'registryState'])
     ->where(['shard' => '[a-z0-9][a-z0-9._-]{1,95}', 'area' => 'state|assignments'])
     ->middleware('throttle:240,1,package-registry-state');
+Route::post('/v1/internal/novaverse/invitations/claim', [OwnerReservationController::class, 'claimInvitation'])
+    ->middleware('throttle:30,1,novaverse-claim');
 Route::post('/v1/internal/novaverse/inbox/attachments/{action}', NovaVerseInboxController::class)
     ->where('action', 'read|store')
     ->middleware('throttle:240,1,novaverse-inbox');

@@ -62,7 +62,10 @@ Platform administrators use **Auth API → Invitations** to reserve one email
 with up to sixteen eligible roles. The dashboard lists existing role identifiers
 under `com.epicnova.roles.*` except the platform administrator role. No roles are
 active before the recipient enters the ten digits and sets a password through
-the portal's Nova ID sign-in. Deliver the code separately over a private channel.
+the portal's Nova ID sign-in or the NovaVerse activation form at
+`https://epicnova.net/login#activate`. Only the configured confidential website
+client (`NOVAVERSE_REGISTRATION_CLIENT_ID`) may submit the internal claim.
+The website receives no dashboard session or initial owner grant. Deliver the code separately over a private channel.
 Revocation leaves the address reserved. Replacement invalidates the old code.
 
 The owner image installs the reviewed Registration Code Provider in
@@ -74,3 +77,17 @@ single-use code valid for 30 minutes and five attempts. A successful claim
 replaces this credential with a Password Provider credential in one transaction.
 The initial owner bootstrap reservation remains a separate recovery path.
 Revoke or finish live invitations before rotating the application key.
+
+## Editor coverage
+
+Use [the reviewed coverage list](tests/Fixtures/auth-editor-coverage.json) to
+review changes to the published contract. It covers the 144 published operations
+at this revision. Platform editors reference 119 distinct operations across 16
+sections, 20 identity and workload operations use dedicated clients, and 5 belong
+to Storage and CDN. Internal routes and aliases are outside that contract.
+Publishing a button cannot grant native access to an endpoint.
+
+The portal requests pages of 20 endpoints so that the first page with the full
+menu fits the gateway limit. Upgrade the portal before updating the publication.
+Check the initial owner's publication and effective authority with
+`php artisan infra:owner-menus --account=<uuid>` after publishing.

@@ -12,6 +12,18 @@ final class OwnerReservationRequest extends FormRequest
 {
     public function authorize(PortalAccountAccess $portal): bool
     {
+        if ($this->route()->getActionMethod() === 'claimInvitation') {
+            $id = $this->getUser();
+            $secret = $this->getPassword();
+            if (! $this->isJson() || $this->query->count() || ! is_string($id) || ! Str::isUuid($id)
+                || $id !== config('services.novaverse_registration_client') || ! is_string($secret)
+                || $secret === '' || strlen($secret) > 1024) {
+                return false;
+            }
+            $client = OAuthClient::query()->where('IsActive', true)->whereNull('DeveloperOwnerId')->find($id);
+
+            return $client?->getKey() === $id && ! $portal->allows($client) && Hash::check($secret, $client->ClientSecretHash);
+        }
         $id = $this->json('client_id');
         $secret = $this->json('client_secret');
         if (! $this->isJson() || $this->query->count() || ! is_string($id) || ! Str::isUuid($id)

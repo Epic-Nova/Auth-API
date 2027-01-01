@@ -18,6 +18,19 @@ final class OwnerReservationController extends Controller
         return response()->json(['reserved' => $reservation->available($email) || $invitations->available($email)], 200, ['Cache-Control' => 'no-store']);
     }
 
+    // NovaVerse may redeem a dashboard invitation before a new user has a VPN.
+    // The initial owner reservation and its availability never cross this route.
+    public function claimInvitation(OwnerReservationRequest $request, AccountInvitations $invitations): JsonResponse
+    {
+        try {
+            $claimed = $invitations->claim($request->validated('identifier'), $request->validated('code'), $request->validated('password'));
+        } catch (Throwable) {
+            return response()->json(['claimed' => false], 503, ['Cache-Control' => 'no-store']);
+        }
+
+        return response()->json(['claimed' => $claimed], $claimed ? 200 : 422, ['Cache-Control' => 'no-store']);
+    }
+
     public function claim(OwnerReservationRequest $request, OwnerReservation $reservation, AccountInvitations $invitations): JsonResponse
     {
         try {

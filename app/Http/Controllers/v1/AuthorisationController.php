@@ -83,15 +83,7 @@ class AuthorisationController extends Controller
      */
     public function list(Request $request): JsonResponse
     {
-        $roles = Role::query()
-            ->with(['permissions', 'scopes'])
-            ->orderBy('RoleIdentifier')
-            ->get();
-
-        return response()->json([
-            'status' => 'success',
-            'roles' => $roles,
-        ]);
+        return $this->catalogue($request, new Role, 'roles');
     }
 
     /**
@@ -250,14 +242,9 @@ class AuthorisationController extends Controller
     /**
      * Matches: GET /api/v1/authorisation/list-scope
      */
-    public function listScope(): JsonResponse
+    public function listScope(Request $request): JsonResponse
     {
-        $scopes = Scope::query()->orderBy('ScopeIdentifier')->get();
-
-        return response()->json([
-            'status' => 'success',
-            'scopes' => $scopes,
-        ]);
+        return $this->catalogue($request, new Scope, 'scopes');
     }
 
     /**
@@ -389,14 +376,9 @@ class AuthorisationController extends Controller
     /**
      * Matches: GET /api/v1/authorisation/list-permission
      */
-    public function listPermission(): JsonResponse
+    public function listPermission(Request $request): JsonResponse
     {
-        $permissions = Permission::query()->orderBy('PermissionIdentifier')->get();
-
-        return response()->json([
-            'status' => 'success',
-            'permissions' => $permissions,
-        ]);
+        return $this->catalogue($request, new Permission, 'permissions');
     }
 
     /**
@@ -496,6 +478,37 @@ class AuthorisationController extends Controller
         $permission->delete();
 
         return response()->json(['status' => 'deleted']);
+    }
+
+    /** The editor pages over identifiers. Keep the unpaged representation for existing API clients. */
+    private function catalogue(Request $request, Model $model, string $collection): JsonResponse
+    {
+        $key = $model->getKeyName();
+        $query = $model->newQuery()->orderBy($key);
+        if (! $request->hasAny(['page', 'per_page', 'search'])) {
+            if ($model instanceof Role) {
+                $query->with(['permissions', 'scopes']);
+            }
+
+            return response()->json(['status' => 'success', $collection => $query->get()]);
+        }
+        $data = $request->validate([
+            'page' => ['sometimes', 'integer', 'between:1,1000'],
+            'per_page' => ['sometimes', 'integer', 'between:1,50'],
+            'search' => ['sometimes', 'nullable', 'string', 'max:120'],
+        ]);
+        $search = trim($data['search'] ?? '');
+        if ($search !== '') {
+            // Search literally even for identifiers such as APP_KEY and PERMISSION_RW.
+            $pattern = strtr(strtolower($search), ['!' => '!!', '%' => '!%', '_' => '!_']);
+            $query->whereRaw("LOWER({$key}) LIKE ? ESCAPE '!'", ['%'.$pattern.'%']);
+        }
+        $size = (int) ($data['per_page'] ?? 20);
+        $page = (int) ($data['page'] ?? 1);
+        $total = (clone $query)->count();
+
+        return response()->json(['status' => 'success', $collection => $query->forPage($page, $size)->get(),
+            'pagination' => ['page' => $page, 'per_page' => $size, 'total' => $total]]);
     }
 
     private function roleDetails(Role $role): array
