@@ -270,6 +270,13 @@ class AuthenticationChallengeService
                 }
 
                 $grant = [];
+                if ($includeAccountAccess && ! $portalAccess->allows($client)
+                    && $client->getKey() === config('services.novaverse_registration_client')) {
+                    $team = NovaVerseTeam::issue($client, $accountId);
+                    if ($team !== null) {
+                        $grant['team_ticket'] = $team;
+                    }
+                }
                 if ($includeAccountAccess && $accountAccess->allows($client)) {
                     try {
                         $grant['account_access'] = $accountAccess->issue($accountId, $client, $authorization['password_attachment_id'], $authorization['password_credential_revision']);

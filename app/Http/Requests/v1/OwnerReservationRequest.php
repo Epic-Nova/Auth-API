@@ -12,7 +12,7 @@ final class OwnerReservationRequest extends FormRequest
 {
     public function authorize(PortalAccountAccess $portal): bool
     {
-        if ($this->route()->getActionMethod() === 'claimInvitation') {
+        if (in_array($this->route()->getActionMethod(), ['claimInvitation', 'teamAccess'], true)) {
             $id = $this->getUser();
             $secret = $this->getPassword();
             if (! $this->isJson() || $this->query->count() || ! is_string($id) || ! Str::isUuid($id)
@@ -37,6 +37,9 @@ final class OwnerReservationRequest extends FormRequest
 
     public function rules(): array
     {
+        if ($this->route()->getActionMethod() === 'teamAccess') {
+            return ['ticket' => ['required', 'string', 'size:64', 'alpha_num:ascii'], 'subject' => ['required', 'uuid']];
+        }
         $base = ['identifier' => ['required', 'string', 'max:254']];
         if ($this->route()->getActionMethod() === 'check') {
             return $base;

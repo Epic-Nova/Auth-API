@@ -16,6 +16,7 @@ use App\Models\Authorisation\Shard;
 use App\Models\Authorisation\ShardVpnAccess;
 use App\Services\AttachmentAccess;
 use App\Services\Authentication\DeploymentPolicy;
+use App\Services\Authentication\NovaVerseTeam;
 use App\Services\Authentication\OwnerReservation;
 use App\Services\Authentication\ProviderContractRelease;
 use App\Services\Authentication\RegistrationProvider;
@@ -370,12 +371,42 @@ test('only a reserved owner can finish the initial network administrator login',
             ->assertOk()->assertExactJson(['claimed' => true]);
         $this->postJson($external, $args)->assertUnprocessable();
         $this->postJson($claim, $args)->assertForbidden();
+
+        $proof = NovaVerseTeam::issue(OAuthClient::findOrFail($site), $account);
+        $endpoint = '/api/v1/internal/novaverse/team/access';
+        $input = ['ticket' => $proof, 'subject' => $account];
+        $this->withBasicAuth($site, 'wrong')->postJson($endpoint, $input)->assertForbidden();
+        $this->withBasicAuth($site, 'website-test')->postJson($endpoint, $input)
+            ->assertExactJson(['dashboard' => true, 'download' => true, 'recent' => true]);
+        $this->postJson($endpoint, ['subject' => $issued['id']] + $input)->assertJsonPath('dashboard', false);
+        $this->travel(10)->minutes();
+        $this->postJson($endpoint, $input)->assertJsonPath('recent', false);
+        Permission::whereKey(NovaVerseTeam::DOWNLOAD)->update(['bIsActive' => false]);
+        $this->postJson($endpoint, $input)->assertJsonPath('download', false)->assertJsonPath('dashboard', true);
+        Permission::whereKey(NovaVerseTeam::DASHBOARD)->update(['bIsActive' => false]);
+        $this->postJson($endpoint, $input)->assertJsonPath('dashboard', false);
     } finally {
         foreach ($paths as $name => $file) {
             putenv($name);
             unlink($file);
         }
     }
+});
+
+test('team grants seed once for staff and never restore a withdrawn assignment', function (): void {
+    $this->artisan('infra:install-auth')->assertSuccessful();
+    $grants = DB::connection('RestrictionsConnection')->table('RolePermissionReferences')
+        ->where('PermissionIdentifier', NovaVerseTeam::DASHBOARD);
+    $roles = $grants->pluck('RoleIdentifier')->all();
+    $downloads = DB::connection('RestrictionsConnection')->table('RolePermissionReferences')
+        ->where('PermissionIdentifier', NovaVerseTeam::DOWNLOAD)->pluck('RoleIdentifier')->all();
+    expect($roles)->toHaveCount(17)->toEqualCanonicalizing($downloads)
+        ->toContain('com.epicnova.roles.employee', 'com.epicnova.roles.network-administrator')
+        ->not->toContain('com.epicnova.roles.developer', 'com.epicnova.roles.trusted-developer',
+            'com.epicnova.roles.auditor', 'com.epicnova.roles.partner', 'com.epicnova.roles.contractor');
+    $grants->where('RoleIdentifier', 'com.epicnova.roles.employee')->delete();
+    app(\Database\Seeders\NovaVerseTeamSeeder::class)->run();
+    expect($grants->count())->toBe(0);
 });
 
 test('NovaVerse stores immutable private inbox records per active confidential client', function (): void {

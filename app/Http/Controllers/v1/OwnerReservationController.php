@@ -5,12 +5,20 @@ namespace App\Http\Controllers\v1;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\v1\OwnerReservationRequest;
 use App\Services\Authentication\AccountInvitations;
+use App\Services\Authentication\NovaVerseTeam;
 use App\Services\Authentication\OwnerReservation;
 use Illuminate\Http\JsonResponse;
 use Throwable;
 
 final class OwnerReservationController extends Controller
 {
+    public function teamAccess(OwnerReservationRequest $request): JsonResponse
+    {
+        return response()->json(NovaVerseTeam::check(
+            $request->getUser(), $request->validated('ticket'), $request->validated('subject'),
+        ))->header('Cache-Control', 'private, no-store');
+    }
+
     public function check(OwnerReservationRequest $request, OwnerReservation $reservation, AccountInvitations $invitations): JsonResponse
     {
         $email = $request->validated('identifier');

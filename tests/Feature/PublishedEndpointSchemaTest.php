@@ -171,6 +171,7 @@ test('migration and repeated bootstrap seed foundations without changing prior g
             '2026_05_18_230642_create_roles_table.php',
             '2026_05_18_230644_create_scopes_table.php',
             '2026_05_18_230645_create_permissions_table.php',
+            '2026_05_18_230649_create_role_permission_references_table.php',
             '2026_05_18_230653_create_authenticatable_role_references_table.php',
         ] as $migration) {
             (require database_path('migrations/RestrictionsConnection/'.$migration))->up();

@@ -25,6 +25,7 @@ class DatabaseSeeder extends Seeder
         $this->call([
             VpnProfileDefinitionSeeder::class,
             RoleSeeder::class, PermissionSeeder::class, ScopeSeeder::class,
+            NovaVerseTeamSeeder::class,
             AuthenticationProviderSeeder::class, AuthenticationProviderParameterSeeder::class, AttachableDataSeeder::class,
         ]);
         $server = $publication->configuredServer();

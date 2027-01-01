@@ -50,6 +50,8 @@ Route::match(['GET', 'PUT'], '/v1/internal/package-registry/{shard}/{area}', [Se
     ->middleware('throttle:240,1,package-registry-state');
 Route::post('/v1/internal/novaverse/invitations/claim', [OwnerReservationController::class, 'claimInvitation'])
     ->middleware('throttle:30,1,novaverse-claim');
+Route::post('/v1/internal/novaverse/team/access', [OwnerReservationController::class, 'teamAccess'])
+    ->middleware('throttle:240,1,novaverse-team');
 Route::post('/v1/internal/novaverse/inbox/attachments/{action}', NovaVerseInboxController::class)
     ->where('action', 'read|store')
     ->middleware('throttle:240,1,novaverse-inbox');

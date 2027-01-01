@@ -194,6 +194,16 @@ function fetchAccountSettingsGrant(object $test, string $account, bool $optIn = 
     ])->assertOk()->json();
 }
 
+test('only an opted-in NovaVerse login receives a separate team ticket', function (): void {
+    expect(fetchAccountSettingsGrant($this, $this->account))->not->toHaveKey('team_ticket');
+    config(['services.novaverse_registration_client' => $this->oauthClient]);
+    expect(fetchAccountSettingsGrant($this, $this->account, false))->not->toHaveKey('team_ticket');
+    $login = fetchAccountSettingsGrant($this, $this->account);
+    expect($login['team_ticket'])->toMatch('/^[a-zA-Z0-9]{64}$/')
+        ->not->toBe($login['account_access']['access_token']);
+    $this->withToken($login['team_ticket'])->getJson(ACCOUNT_SETTINGS_PATH)->assertUnauthorized();
+});
+
 test('issues a narrowly scoped account access grant only for an opted-in and allowlisted client', function (): void {
     expect(fetchAccountSettingsGrant($this, $this->account, false))->not->toHaveKey('account_access');
     config(['authentication-providers.account_settings.client_ids' => []]);
