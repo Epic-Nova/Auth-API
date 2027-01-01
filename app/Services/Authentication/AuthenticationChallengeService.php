@@ -202,8 +202,7 @@ class AuthenticationChallengeService
         bool $includePortalAccess = false,
         bool $includeAccountAccess = false,
         bool $includeNativeDeviceApproval = false,
-    ): array
-    {
+    ): array {
         $client = OAuthClient::query()->find($clientId);
         if (! $client || ! $client->IsActive || ! Hash::check($clientSecret, $client->ClientSecretHash)) {
             return $this->result(401, [
@@ -214,7 +213,6 @@ class AuthenticationChallengeService
         $portalAccess = app(PortalAccountAccess::class);
         $includePortalAccess = $includePortalAccess && $portalAccess->allows($client);
         $accountAccess = app(AccountSettingsAccess::class);
-        $includeAccountAccess = $includeAccountAccess && $accountAccess->allows($client);
         $nativeApproval = app(NativeDeviceApprovalAccess::class);
         $includeNativeDeviceApproval = $includeNativeDeviceApproval && $nativeApproval->allows($client);
         $codeHash = hash('sha256', $code);
@@ -255,7 +253,7 @@ class AuthenticationChallengeService
                 ]);
 
                 $grant = [];
-                if ($includeAccountAccess) {
+                if ($includeAccountAccess && $accountAccess->allows($client)) {
                     try {
                         $grant['account_access'] = $accountAccess->issue($accountId, $client, $authorization['password_attachment_id'], $authorization['password_credential_revision']);
                         if ($nativeApproval->allows($client)) {
@@ -280,6 +278,7 @@ class AuthenticationChallengeService
                     $refresh = $this->randomToken();
                     $expires = now()->addHours(8);
                     $authorization['expires_at'] = $expires->timestamp;
+                    $authorization['settings_requested'] = $includeAccountAccess;
                     Cache::put($this->portalRefreshKey($refresh), $authorization, $expires);
                     $grant['portal_refresh'] = ['refresh_token' => $refresh, 'expires_in' => 28800];
                 }
@@ -768,8 +767,13 @@ class AuthenticationChallengeService
         return 'authentication-challenge-lock:'.hash('sha256', $challengeId);
     }
 
-    public function renewPortalAccess(#[\SensitiveParameter] string $refresh, string $clientId, #[\SensitiveParameter] string $clientSecret, bool $revoke): array
-    {
+    public function renewPortalAccess(
+        #[\SensitiveParameter] string $refresh,
+        string $clientId,
+        #[\SensitiveParameter] string $clientSecret,
+        bool $revoke,
+        bool $includeAccountAccess = false,
+    ): array {
         $portal = app(PortalAccountAccess::class);
         $client = OAuthClient::query()->find($clientId);
         if ($client === null || ! $portal->allows($client) || ! Hash::check($clientSecret, $client->ClientSecretHash)) {
@@ -778,7 +782,7 @@ class AuthenticationChallengeService
 
         $key = $this->portalRefreshKey($refresh);
         try {
-            return Cache::lock($key.':lock', 5)->block(2, function () use ($key, $client, $portal, $revoke): array {
+            return Cache::lock($key.':lock', 5)->block(2, function () use ($key, $client, $portal, $revoke, $includeAccountAccess): array {
                 $state = Cache::get($key);
                 if (! is_array($state) || ($state['client_id'] ?? null) !== $client->getKey()
                     || ($state['expires_at'] ?? 0) <= now()->timestamp) {
@@ -802,7 +806,18 @@ class AuthenticationChallengeService
                     return $this->failure(401, 'auth.invalid_credentials');
                 }
 
-                return $this->result(200, ['portal_access' => $portal->issue($account, $client, $profile)]);
+                $grant = ['portal_access' => $portal->issue($account, $client, $profile)];
+                // Older portal sessions requested both grants before the refresh record tracked the opt-in.
+                if ($includeAccountAccess && ($state['settings_requested'] ?? true) === true) {
+                    $settings = app(AccountSettingsAccess::class);
+                    if ($settings->allows($client)) {
+                        $grant['account_access'] = $settings->issue(
+                            $subject, $client, $state['password_attachment_id'], $state['password_credential_revision'], $state['expires_at'],
+                        );
+                    }
+                }
+
+                return $this->result(200, $grant);
             });
         } catch (LockTimeoutException) {
             return $this->failure(503, 'auth.provider_unavailable');

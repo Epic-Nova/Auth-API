@@ -28,9 +28,10 @@ final class AccountSettingsAccess
     }
 
     /** @return array{access_token: string, expires_in: int} */
-    public function issue(string $account, OAuthClient $client, string $passwordAttachment, string $passwordRevision): array
-    {
-        return $this->issueTicket(AccountSettingsTickets::ACCESS, self::LIFETIME_SECONDS, $account, $client, $passwordAttachment, $passwordRevision);
+    public function issue(
+        string $account, OAuthClient $client, string $passwordAttachment, string $passwordRevision, ?int $sessionExpiresAt = null,
+    ): array {
+        return $this->issueTicket(AccountSettingsTickets::ACCESS, self::LIFETIME_SECONDS, $account, $client, $passwordAttachment, $passwordRevision, $sessionExpiresAt);
     }
 
     public function issueDeviceProof(string $account, OAuthClient $client, string $passwordAttachment, string $passwordRevision): array
@@ -38,10 +39,16 @@ final class AccountSettingsAccess
         return $this->issueTicket(AccountSettingsTickets::DEVICE_APPROVAL, self::DEVICE_PROOF_SECONDS, $account, $client, $passwordAttachment, $passwordRevision);
     }
 
-    private function issueTicket(string $type, int $lifetime, string $account, OAuthClient $client, string $passwordAttachment, string $passwordRevision): array
-    {
+    private function issueTicket(
+        string $type, int $lifetime, string $account, OAuthClient $client, string $passwordAttachment, string $passwordRevision, ?int $sessionExpiresAt = null,
+    ): array {
+        $now = now()->timestamp;
+        if ($sessionExpiresAt !== null) {
+            abort_if($sessionExpiresAt <= $now, 401, 'A current portal session is required.');
+            $lifetime = min($lifetime, $sessionExpiresAt - $now);
+        }
         $token = $this->tickets->newToken();
-        $this->tickets->store($type, $account, $token, now()->timestamp + $lifetime, [
+        $this->tickets->store($type, $account, $token, $now + $lifetime, [
             'client' => $client->getKey(),
             'password_attachment' => $passwordAttachment,
             'password_revision' => $passwordRevision,

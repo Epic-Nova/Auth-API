@@ -65,6 +65,7 @@ class AuthenticationChallengeController extends Controller
             $result = $this->challengeService->renewPortalAccess(
                 $validated['refresh_token'], $validated['client_id'], $validated['client_secret'],
                 $validated['grant_type'] === 'portal_revoke',
+                $request->boolean('include_account_access'),
             );
 
             return response()->json($result['body'], $result['status'], $result['headers']);

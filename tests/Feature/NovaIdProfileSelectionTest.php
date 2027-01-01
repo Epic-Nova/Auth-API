@@ -206,6 +206,57 @@ function profileSelectionMigratePrivileges(): void
     });
 }
 
+test('renews settings only on request for the live, allowlisted portal session', function (): void {
+    profileSelectionMigratePrivileges();
+    (require database_path('migrations/AuthConnection/2026_11_29_050000_add_account_settings_temporary_attachments.php'))->up();
+    $this->travelTo(now()->startOfSecond());
+    config([
+        'auth.jwk' => JWKFactory::createRSAKey(2048, ['alg' => 'PS512', 'use' => 'sig', 'kid' => 'settings-refresh'])->all(),
+        'authentication-providers.account_settings.client_ids' => [],
+    ]);
+    $this->client->update(['AllowedAudiences' => [PortalAccountAccess::AUDIENCE], 'AllowedScopes' => ['portal.network.read']]);
+    $pin = tempnam(sys_get_temp_dir(), 'nova-settings-portal');
+    file_put_contents($pin, $this->client->getKey());
+    $setting = 'INFRA_PORTAL_NOVA_ID_CLIENT_ID_FILE';
+    $previous = getenv($setting);
+    putenv($setting.'='.$pin);
+    try {
+        $exchange = '/api/v1/authentication/exchange';
+        $profiles = '/api/v1/account/settings/profiles';
+        $client = $this->client->getKey();
+        $code = profileSelectionSubmit(profileSelectionStart()->json(), 'password', ['password' => $this->password])
+            ->assertOk()->json('authorization_code');
+        $token = $this->withBasicAuth($client, $this->clientSecret)->postJson($exchange, [
+            'grant_type' => 'authorization_code', 'code' => $code, 'include_portal_access' => true, 'include_account_access' => true,
+        ])->assertOk()->assertJsonMissingPath('account_access')->json('portal_refresh.refresh_token');
+        $refresh = ['grant_type' => 'portal_refresh', 'refresh_token' => $token];
+        $settings = $refresh + ['include_account_access' => true];
+        $this->postJson($exchange, $settings)->assertOk()->assertJsonMissingPath('account_access');
+
+        config(['authentication-providers.account_settings.client_ids' => [$client]]);
+        $this->postJson($exchange, $refresh)->assertOk()->assertJsonMissingPath('account_access');
+        $ticket = $this->postJson($exchange, $settings)->assertOk()->assertJsonPath('account_access.expires_in', 900)
+            ->assertJsonMissingPath('native_device_session')->assertJsonMissingPath('portal_refresh')->json('account_access.access_token');
+        $this->withToken($ticket)->getJson($profiles)->assertOk()->assertJsonCount(0, 'profiles');
+        $this->travel(901)->seconds();
+        $this->getJson($profiles)->assertUnauthorized();
+
+        $replacement = $this->withBasicAuth($client, $this->clientSecret)->postJson($exchange, $settings)->assertOk()
+            ->assertJsonPath('account_access.expires_in', 900)->json('account_access.access_token');
+        expect($replacement)->not->toBe($ticket);
+        $this->withToken($replacement)->getJson($profiles)->assertOk();
+        $this->travel(28800 - 901 - 30)->seconds();
+        $last = $this->withBasicAuth($client, $this->clientSecret)->postJson($exchange, $settings)
+            ->assertOk()->assertJsonPath('account_access.expires_in', 30)->json('account_access.access_token');
+        $this->travel(31)->seconds();
+        $this->postJson($exchange, $settings)->assertUnauthorized()->assertJsonMissingPath('account_access');
+        $this->withToken($last)->getJson($profiles)->assertUnauthorized();
+    } finally {
+        putenv($previous === false ? $setting : $setting.'='.$previous);
+        unlink($pin);
+    }
+});
+
 test('completes Nova ID sign in without a profile when the Account has no eligible profiles', function (bool $hasSuspendedProfile): void {
     if ($hasSuspendedProfile) {
         profileSelectionCreate($this->account, 'Suspended')->update(['ProfileStatus' => 'Suspended']);
@@ -502,8 +553,11 @@ test('binds the validated profile to the issued Portal token without adding Acco
             ->json('portal_access.access_token');
         expect($renewed)->not->toBe($token)
             ->and($bearer->resolvePayloadFromBearer($renewed)['CurrentProfile'])->toBe($profile->getKey());
+        config(['authentication-providers.account_settings.client_ids' => [$this->client->getKey()]]);
+        $refresh['include_account_access'] = true;
+        $this->postJson('/api/v1/authentication/exchange', $refresh)->assertOk()->assertJsonMissingPath('account_access');
         $profile->delete();
-        $this->postJson('/api/v1/authentication/exchange', $refresh)->assertUnauthorized();
+        $this->postJson('/api/v1/authentication/exchange', $refresh)->assertUnauthorized()->assertJsonMissingPath('account_access');
         expect(fn () => $bearer->resolvePayloadFromBearer($renewed))->toThrow(RuntimeException::class);
     } finally {
         putenv($previous === false ? $setting : $setting.'='.$previous);
