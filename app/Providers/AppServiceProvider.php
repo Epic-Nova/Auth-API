@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Models\Authentication\Account;
 use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\AuthenticationProvider;
+use App\Models\Authentication\OAuthClient;
 use App\Models\Authentication\Profile;
 use App\Models\Authentication\Server;
 use App\Services\Authentication\DeploymentPolicy;
@@ -71,6 +72,7 @@ class AppServiceProvider extends ServiceProvider
             'Profile' => Profile::class,
             'AuthenticationProvider' => AuthenticationProvider::class,
             'Server' => Server::class,
+            'OAuthClient' => OAuthClient::class,
         ]);
     }
 }

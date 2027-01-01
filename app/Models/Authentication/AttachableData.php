@@ -54,7 +54,15 @@ class AttachableData extends Model
 
     public const string PACKAGE_INSTANCE_PINS = self::PACKAGE_REGISTRY_PREFIX.'instance-pins-v1';
 
-    public const array RESERVED_PREFIXES = [self::ENDPOINT_DISCOVERY_PREFIX, self::IDENTITY_PREFIX, self::CREDENTIAL_PREFIX, 'auth.loginprogress', self::PACKAGE_REGISTRY_PREFIX];
+    public const string INBOX_PREFIX = 'novaverse.inbox.';
+
+    public const string INBOX_MESSAGE = self::INBOX_PREFIX.'message-v1';
+
+    public const string INBOX_REPLY = self::INBOX_PREFIX.'reply-v1';
+
+    public const int INBOX_LIMIT = 524288;
+
+    public const array RESERVED_PREFIXES = [self::ENDPOINT_DISCOVERY_PREFIX, self::IDENTITY_PREFIX, self::CREDENTIAL_PREFIX, 'auth.loginprogress', self::PACKAGE_REGISTRY_PREFIX, self::INBOX_PREFIX];
 
     protected $guarded = ['EndpointDiscoveryMetadata'];
 

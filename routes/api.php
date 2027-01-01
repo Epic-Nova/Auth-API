@@ -26,6 +26,7 @@ use App\Http\Controllers\v1\NativeDeviceLoginController;
 use App\Http\Controllers\v1\NativeDeviceSessionApprovalController;
 use App\Http\Controllers\v1\NetworkApplicationController;
 use App\Http\Controllers\v1\NetworkServerProfileController;
+use App\Http\Controllers\v1\NovaVerseInboxController;
 use App\Http\Controllers\v1\OAuthClientManagementController;
 use App\Http\Controllers\v1\OAuthController;
 use App\Http\Controllers\v1\OwnerReservationController;
@@ -44,6 +45,9 @@ Route::get('/v1/server-login/profile/{shard}', [ServerLoginController::class, 'p
 Route::match(['GET', 'PUT'], '/v1/internal/package-registry/{shard}/{area}', [ServerLoginController::class, 'registryState'])
     ->where(['shard' => '[a-z0-9][a-z0-9._-]{1,95}', 'area' => 'state|assignments'])
     ->middleware('throttle:240,1,package-registry-state');
+Route::post('/v1/internal/novaverse/inbox/attachments/{action}', NovaVerseInboxController::class)
+    ->where('action', 'read|store')
+    ->middleware('throttle:240,1,novaverse-inbox');
 Route::post('/v1/internal/workload/verify', [ServerLoginController::class, 'verifyInfrastructureAccess'])
     ->middleware('throttle:600,1,workload-verifier');
 Route::post('/v1/authentication/deployment-token', DeploymentTokenController::class)

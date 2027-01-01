@@ -25,6 +25,7 @@ use Database\Seeders\VpnProfileDefinitionSeeder;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\Schema\Grammars\SQLiteGrammar;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -270,4 +271,52 @@ test('only a reserved owner can finish the initial network administrator login',
             unlink($file);
         }
     }
+});
+
+test('NovaVerse stores immutable private inbox records per active confidential client', function (): void {
+    $this->artisan('infra:install-auth')->assertSuccessful();
+    $route = '/api/v1/internal/novaverse/inbox/attachments/';
+    $client = (string) Str::uuid();
+    $other = (string) Str::uuid();
+    foreach ([$client, $other] as $id) {
+        OAuthClient::query()->create([
+            'OAuthClientIdentifier' => $id,
+            'ClientName' => 'NovaVerse '.$id,
+            'ClientSecretHash' => bcrypt('fixture-password'),
+            'AllowedScopes' => [],
+            'AllowedAudiences' => [],
+            'IsActive' => true,
+        ]);
+    }
+
+    $this->withBasicAuth($client, 'fixture-password');
+    $entries = collect(['message', 'message', 'reply'])->map(fn ($kind) => [
+        'id' => strtolower((string) Str::ulid()), 'kind' => $kind, 'value' => Crypt::encryptString('example content'),
+    ])->all();
+    $lookup = ['entries' => array_map(fn ($entry) => ['id' => $entry['id'], 'kind' => $entry['kind']], $entries)];
+
+    $this->postJson($route.'read', $lookup)->assertUnauthorized();
+    config(['services.novaverse_inbox_clients' => [$client, $other]]);
+    $this->withBasicAuth($client, 'incorrect')->postJson($route.'store', compact('entries'))->assertUnauthorized();
+    $this->withBasicAuth($client, 'fixture-password')->postJson($route.'store', ['entries' => [
+        array_replace($entries[0], ['value' => 'plain text']),
+    ]])->assertUnprocessable();
+    $this->postJson($route.'store', compact('entries'))->assertOk()->assertExactJson(compact('entries'));
+    $this->postJson($route.'store', compact('entries'))->assertOk();
+    $this->postJson($route.'read', $lookup)->assertOk()->assertExactJson(compact('entries'))
+        ->assertHeader('Cache-Control', 'no-store, private');
+
+    $this->postJson($route.'store', ['entries' => [
+        array_replace($entries[0], ['value' => $entries[1]['value']]),
+    ]])->assertConflict();
+    $this->withBasicAuth($other, 'fixture-password')->postJson($route.'read', $lookup)->assertExactJson(['entries' => []]);
+    $this->postJson($route.'store', compact('entries'))->assertConflict();
+    OAuthClient::query()->whereKey($other)->update(['IsActive' => false]);
+    $this->postJson($route.'read', $lookup)->assertUnauthorized();
+
+    $definition = AttachableData::query()->findOrFail(AttachableData::INBOX_MESSAGE);
+    expect($definition->attachedData()->count())->toBe(2)
+        ->and($definition->attachedData()->first()->attachedOn?->getKey())->toBe($client)
+        ->and(AttachableData::query()->generic()->find($definition->getKey()))->toBeNull();
+    $this->getJson('/api/v1/attachable-data/lookup?AttachableDataName='.$definition->getKey())->assertNotFound();
 });
