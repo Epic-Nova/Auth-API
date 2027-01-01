@@ -7,6 +7,7 @@ use App\Models\Authorisation\Scope;
 use App\Models\Authorisation\Shard;
 use App\Services\Authentication\NativeOperatorAccess;
 use App\Services\CdnContentAccess;
+use App\Services\ControllerCatalogue;
 use App\Services\EndpointSchemaPublication;
 use Illuminate\Database\Seeder;
 
@@ -22,7 +23,7 @@ class ScopeSeeder extends Seeder
             return;
         }
 
-        $scopes = [...InfrastructureAccessRequest::CAPABILITIES, NativeOperatorAccess::SCOPE,
+        $scopes = ['com.epicnova.apps.read', ...array_column(app(ControllerCatalogue::class)->entries(), 'id'), ...InfrastructureAccessRequest::CAPABILITIES, NativeOperatorAccess::SCOPE,
             'portal.network.read', 'mesh.registry.read', 'mesh.registry.write', 'celestia.update.read'];
         foreach ($scopes as $identifier) {
             Scope::query()->firstOrCreate(['ScopeIdentifier' => $identifier], ['ScopeShard' => $server->ShardIdentifier]);

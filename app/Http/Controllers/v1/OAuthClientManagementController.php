@@ -7,7 +7,8 @@ use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\IssuedToken;
 use App\Models\Authentication\OAuthClient;
 use App\Models\Authentication\Server;
-use App\Services\NetworkApplicationOwnership;
+use App\Services\DeveloperAccess;
+use App\Services\FieldAccess;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -26,15 +27,16 @@ final class OAuthClientManagementController extends Controller
         'active' => 'IsActive',
     ];
 
-    public function index(Request $request, NetworkApplicationOwnership $ownership): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $this->authorizeAdmin($request, $ownership);
+        $access = DeveloperAccess::resolve($request->attributes->get('bearer_payload', []));
+        abort_unless($access, 403);
         $input = $request->validate([
             'page' => ['sometimes', 'integer', 'min:1', 'max:1000'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:50'],
             'search' => ['sometimes', 'string', 'max:128'],
         ]);
-        $clients = OAuthClient::query();
+        $clients = $access->clients();
         if (isset($input['search'])) {
             $clients->where(fn ($query) => $query->whereLike('ClientName', '%'.$input['search'].'%')
                 ->orWhere('OAuthClientIdentifier', $input['search']));
@@ -48,30 +50,33 @@ final class OAuthClientManagementController extends Controller
         ]);
     }
 
-    public function show(Request $request, string $client, NetworkApplicationOwnership $ownership): JsonResponse
+    public function show(Request $request, string $client): JsonResponse
     {
-        $this->authorizeAdmin($request, $ownership);
+        $access = DeveloperAccess::resolve($request->attributes->get('bearer_payload', []));
+        abort_unless($access, 403);
 
-        return $this->json(['client' => $this->details(OAuthClient::query()->findOrFail($client))]);
+        return $this->json(['client' => $this->details($access->clients()->findOrFail($client))]);
     }
 
-    public function store(Request $request, NetworkApplicationOwnership $ownership): JsonResponse
+    public function store(Request $request): JsonResponse
     {
-        $this->authorizeAdmin($request, $ownership);
+        $access = DeveloperAccess::resolve($request->attributes->get('bearer_payload', []));
+        abort_unless($access, 403);
         $input = $request->validate($this->rules());
+        $access->check($input);
         $identifier = (string) Str::uuid();
         try {
-            $client = DB::connection('AuthConnection')->transaction(function () use ($input, $identifier): OAuthClient {
+            $client = DB::connection('AuthConnection')->transaction(function () use ($input, $identifier, $access): OAuthClient {
                 Authenticatable::query()->create([
                     'AuthenticatableIdentifier' => $identifier,
                     'AuthenticatableType' => 'Application',
                 ]);
 
-                return OAuthClient::query()->create([
+                return $access->clients()->create([
                     'OAuthClientIdentifier' => $identifier,
                     'ClientSecretHash' => Hash::make($input['client_secret']),
                     'IsActive' => true,
-                ] + $this->settings($input));
+                ] + ($access->owner ? ['DeveloperOwnerId' => $access->owner] : []) + $this->settings($input));
             });
         } catch (UniqueConstraintViolationException) {
             abort(409, 'An OAuth client with this name already exists.');
@@ -80,13 +85,21 @@ final class OAuthClientManagementController extends Controller
         return $this->json(['client' => $this->details($client)], 201);
     }
 
-    public function update(Request $request, string $client, NetworkApplicationOwnership $ownership): JsonResponse
+    #[FieldAccess('client_secret', 'WX')]
+    #[FieldAccess('scopes', 'WX')]
+    #[FieldAccess('audiences', 'WX')]
+    #[FieldAccess('client.name', 'R')]
+    #[FieldAccess('client.client_id', 'R')]
+    #[FieldAccess('client', 'R')]
+    public function update(Request $request, string $client): JsonResponse
     {
-        $this->authorizeAdmin($request, $ownership);
+        $access = DeveloperAccess::resolve($request->attributes->get('bearer_payload', []));
+        abort_unless($access, 403);
         $input = $request->validate($this->rules($client));
         try {
-            $record = DB::connection('AuthConnection')->transaction(function () use ($client, $input): OAuthClient {
-                $record = OAuthClient::query()->lockForUpdate()->findOrFail($client);
+            $record = DB::connection('AuthConnection')->transaction(function () use ($client, $input, $access): OAuthClient {
+                $record = $access->clients()->lockForUpdate()->findOrFail($client);
+                $access->check($input, $record);
                 $record->fill($this->settings($input));
                 if (isset($input['client_secret'])) {
                     $record->ClientSecretHash = Hash::make($input['client_secret']);
@@ -106,12 +119,13 @@ final class OAuthClientManagementController extends Controller
         return $this->json(['client' => $this->details($record)]);
     }
 
-    public function destroy(Request $request, string $client, NetworkApplicationOwnership $ownership): JsonResponse
+    public function destroy(Request $request, string $client): JsonResponse
     {
-        $this->authorizeAdmin($request, $ownership);
-        DB::connection('AuthConnection')->transaction(function () use ($client): void {
+        $access = DeveloperAccess::resolve($request->attributes->get('bearer_payload', []));
+        abort_unless($access, 403);
+        DB::connection('AuthConnection')->transaction(function () use ($client, $access): void {
             $identity = Authenticatable::query()->where('AuthenticatableType', 'Application')->lockForUpdate()->find($client);
-            $record = OAuthClient::query()->lockForUpdate()->findOrFail($client);
+            $record = $access->clients()->lockForUpdate()->findOrFail($client);
             $this->revoke($client);
             $record->delete();
             if ($identity && ! Server::query()->whereKey($client)->exists()) {
@@ -120,12 +134,6 @@ final class OAuthClientManagementController extends Controller
         });
 
         return $this->json(['status' => 'deleted']);
-    }
-
-    private function authorizeAdmin(Request $request, NetworkApplicationOwnership $ownership): void
-    {
-        $payload = $request->attributes->get('bearer_payload');
-        abort_unless(is_array($payload) && $ownership->verifiedPlatformAdmin($payload) !== null, 403);
     }
 
     private function rules(?string $client = null): array

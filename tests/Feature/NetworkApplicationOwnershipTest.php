@@ -3,11 +3,16 @@
 use App\Models\Authentication\Account;
 use App\Models\Authentication\AttachableData;
 use App\Models\Authentication\Authenticatable;
+use App\Models\Authentication\AuthenticatableUpdateLog;
 use App\Models\Authentication\IssuedToken;
+use App\Models\Authentication\OAuthClient;
 use App\Models\Authentication\Server;
 use App\Models\Authorisation\Role;
 use App\Models\Authorisation\Shard;
 use App\Services\BearerTokenService;
+use App\Services\ControllerCatalogue;
+use App\Services\DeveloperAccess;
+use App\Services\FieldAccess;
 use App\Services\NetworkApplicationOwnership;
 use App\Services\ServerWorkloadPrivileges;
 use App\Traits\IssuedTokenTrait;
@@ -29,9 +34,11 @@ beforeEach(function () {
             '2026_05_18_230606_create_authenticatable_table.php',
             '2026_05_18_230608_create_accounts_table.php',
             '2026_05_18_230621_create_issued_tokens_table.php',
+            '2026_05_18_230625_create_authenticatable_update_logs_table.php',
             '2026_07_23_000001_create_oauth_clients_table.php',
             '2026_07_23_000003_add_application_identity_to_oauth_clients_table.php',
             '2026_07_23_000005_add_application_owner_to_authenticatable.php',
+            '2027_01_01_115359_add_developer_owner_to_oauth_clients.php',
         ],
         'RestrictionsConnection' => [
             '2026_05_18_230642_create_roles_table.php',
@@ -409,4 +416,65 @@ test('manages OAuth clients separately from server profiles using platform admin
     $this->deleteJson($path)->assertOk();
     $this->getJson($path)->assertNotFound();
     expect(Authenticatable::withTrashed()->findOrFail($id)->trashed())->toBeTrue();
+});
+
+test('scopes developer clients by live owner, exact grants and deployment', function () {
+    $role = DeveloperAccess::DEVELOPER;
+    Role::query()->create(['RoleIdentifier' => $role]);
+    $tokens = $this->mock(BearerTokenService::class);
+    $id = 'com.epicnova.auth.oauth-management.clients.update';
+    $permissions = [$id.'_X', $id.'.client_R', $id.'.client.name_R', $id.'.name_W', $id.'.client_secret_W'];
+    $context = ['Network' => 'net', 'Environment' => 'staging', 'Deployment' => 'blue'];
+    foreach (['one', 'two'] as $name) {
+        $account = networkApplicationOwner(false);
+        $account->authenticatable->roles()->attach($role, ['AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid()]);
+        $tokens->shouldReceive('resolvePayloadFromBearer')->with($name)->andReturn(array_replace(networkApplicationOwnerPayload($account), $context, ['Roles' => [$role], 'Permissions' => $permissions]));
+        $accounts[$name] = $account;
+    }
+    $base = '/api/v1/oauth-management/clients';
+    $input = ['name' => 'Private project', 'audiences' => ['nova.apps'], 'scopes' => ['com.epicnova.apps.read'], 'client_secret' => str_repeat('x', 40), 'ttl_seconds' => 300];
+    $this->withToken('one')->postJson($base, array_replace($input, ['scopes' => ['portal.network.read']]))->assertForbidden();
+    $client = $this->postJson($base, $input)->assertCreated()->json('client.client_id');
+    $path = $base.'/'.$client;
+    $this->withToken('two')->getJson($base)->assertJsonCount(0, 'data');
+    $this->getJson($path)->assertNotFound();
+    $this->patchJson($path, ['active' => false])->assertNotFound();
+    $this->deleteJson($path)->assertNotFound();
+    $this->withToken('one')->patchJson($path, ['audiences' => ['admin']])->assertForbidden();
+    $policy = $context + ['role' => $role, 'resource' => $client, 'parameter' => 'client', 'permissions' => $permissions];
+    config(['developer.field_policies' => [$id => [$policy]]]);
+    $this->patchJson($path, ['name' => 'Changed'])->assertOk()->assertExactJson(['client' => ['name' => 'Changed']]);
+    $this->patchJson($path, ['client_secret' => str_repeat('z', 40)])->assertForbidden();
+    config(['developer.field_policies' => [$id => [array_replace($policy, ['Environment' => 'production'])]]]);
+    $this->patchJson($path, ['name' => 'Denied'])->assertForbidden();
+    $accounts['one']->authenticatable->roles()->detach($role);
+    $this->getJson($path)->assertForbidden();
+    expect(DeveloperAccess::permitsIssue(OAuthClient::find($client)))->toBeFalse();
+});
+
+test('maps invokable controllers and explicit field modes without assigning grants', function () {
+    $catalogue = app(ControllerCatalogue::class);
+    $permissions = $catalogue->permissions();
+    expect(count($catalogue->entries()))->toBeGreaterThan(200)
+        ->and($permissions)->toHaveKey('com.epicnova.auth.oauth-management.clients.update.client_secret_WX');
+    foreach (FieldAccess::MODES as $mode) {
+        expect(FieldAccess::allows(['key_'.$mode], 'key', $mode))->toBeTrue();
+    }
+    $this->artisan('auth:permissions')->assertSuccessful();
+});
+
+test('returns only audit metadata and distinct accounts with active access sessions', function () {
+    $actor = networkApplicationOwner();
+    $tokens = $this->mock(BearerTokenService::class);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('operator')->andReturn(networkApplicationOwnerPayload($actor) + ['Permissions' => ['Auth.Session.Manage']]);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('observer')->andReturn(networkApplicationOwnerPayload($actor));
+    foreach (['a', 'b'] as $jti) {
+        IssuedToken::query()->create(['IssuedTokenJTI' => $jti, 'IssuedToAuthenticatable' => $actor->getKey(), 'TokenPayload' => '{}', 'TokenType' => 'Access', 'TokenState' => 'Active', 'TokenExpiry' => now()->addMinute()]);
+    }
+    AuthenticatableUpdateLog::query()->create(['AuthenticatableUpdateLogIdentifier' => (string) Str::ulid(),
+        'AuthenticatableIdentifier' => $actor->getKey(), 'UpdateMadeBy' => $actor->getKey(), 'UpdatedTable' => 'Test', 'UpdatedField' => 'Test', 'NewValue' => 'never return', 'bAreValuesSecret' => true]);
+    $url = '/api/v1/authentication/lookup-update-logs';
+    $this->withToken('observer')->getJson($url)->assertForbidden();
+    $this->withToken('operator')->getJson($url)->assertOk()->assertJsonPath('accounts_with_sessions', 1)
+        ->assertJsonPath('update_logs.0.UpdatedTable', 'Test')->assertJsonMissingPath('update_logs.0.NewValue');
 });

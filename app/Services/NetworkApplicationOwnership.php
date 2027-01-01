@@ -94,7 +94,7 @@ final class NetworkApplicationOwnership
         });
     }
 
-    private function eligibleOwner(string $identifier, bool $lock = false, string $role = self::ROLE): ?Account
+    public function eligibleOwner(string $identifier, bool $lock = false, string $role = self::ROLE): ?Account
     {
         $account = Account::query()->whereNull('ClosedAt')
             ->whereHas('authenticatable', fn (Builder $query) => $query->where('AuthenticatableType', 'Account'))

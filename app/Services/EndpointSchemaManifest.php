@@ -406,7 +406,7 @@ final class EndpointSchemaManifest
             'authentication.tokens.revoke-all' => self::entry('DELETE', $base.'/revoke-all-issued-tokens', 'Revoke sessions of the selected identity with session-management permission.', auth: true,
                 body: $identity, returns: self::status()),
             'authentication.audit.updates' => self::entry('GET', $base.'/lookup-update-logs', 'Read identity update logs with session-management permission.', auth: true,
-                optionalQuery: $identity, returns: ['update_logs' => 'array']),
+                optionalQuery: $identity, returns: ['update_logs' => 'array', 'accounts_with_sessions' => 'integer']),
             'oauth.token' => self::entry('POST', '/api/v1/oauth/token', 'Issue a bearer for a registered OAuth client using client credentials.', public: false,
                 body: ['grant_type' => 'string'] + $clientCredentials, optionalBody: ['scope' => 'string', 'audience' => 'string'],
                 returns: ['access_token' => 'string', 'token_type' => 'string', 'expires_in' => 'integer', 'scope' => 'string']),

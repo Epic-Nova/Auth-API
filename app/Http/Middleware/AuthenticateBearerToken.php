@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Services\Authentication\RequestBearer;
 use App\Services\BearerTokenService;
+use App\Services\FieldPolicy;
 use Closure;
 use Illuminate\Http\Request;
 use RuntimeException;
@@ -25,6 +26,6 @@ class AuthenticateBearerToken
 
         $request->attributes->set('bearer_payload', $payload);
 
-        return $next($request);
+        return app(FieldPolicy::class)->handle($request, $payload, $next);
     }
 }

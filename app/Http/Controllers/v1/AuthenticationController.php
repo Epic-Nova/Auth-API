@@ -5,14 +5,15 @@ namespace App\Http\Controllers\v1;
 use App\Http\Controllers\CapabilityDiscoveryController;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\v1\AuthenticationLoginRequest;
-use App\Models\AuthenticatableUpdateLog;
 use App\Models\Authentication\Authenticatable;
+use App\Models\Authentication\AuthenticatableUpdateLog;
 use App\Models\Authentication\AuthenticationProvider;
 use App\Models\Authentication\IssuedToken;
 use App\Models\Authentication\Server;
 use App\Models\Authorisation\BannedAuthenticatable;
 use App\Services\Authentication\AuthenticationChallengeService;
 use App\Services\Authentication\RefreshSession;
+use App\Services\FieldAccess;
 use App\Traits\IssuedTokenTrait;
 use App\Traits\LoginTokenTrait;
 use Illuminate\Http\Client\ConnectionException;
@@ -305,7 +306,11 @@ class AuthenticationController extends Controller
         }
 
         return response()->json([
-            'update_logs' => $query->orderByDesc('CreatedAt')->get(),
+            'accounts_with_sessions' => IssuedToken::query()->where('TokenState', 'Active')->where('TokenType', 'Access')
+                ->where('TokenExpiry', '>', now())->whereIn('IssuedToAuthenticatable',
+                    Authenticatable::query()->select('AuthenticatableIdentifier')->where('AuthenticatableType', 'Account'))
+                ->distinct()->count('IssuedToAuthenticatable'),
+            'update_logs' => $query->orderByDesc('UpdatedAt')->limit(100)->get(['AuthenticatableUpdateLogIdentifier', 'AuthenticatableIdentifier', 'UpdateMadeBy', 'UpdatedTable', 'UpdatedField', 'UpdatedAt']),
         ]);
     }
 
@@ -352,6 +357,7 @@ class AuthenticationController extends Controller
         ]);
     }
 
+    #[FieldAccess('jti', 'WX')]
     public function revokeIssuedToken(Request $request): JsonResponse
     {
         $input = $request->validate(['jti' => ['required', 'string', 'max:128']]);

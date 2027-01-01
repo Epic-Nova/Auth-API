@@ -11,6 +11,18 @@ final class AuthDashboardSchema
         return ['version' => 1, 'sections' => [
             self::accounts(),
             self::profiles(),
+            self::section('sessions', 'Security log', [
+                self::list('authentication.audit.updates', 'Recent changes', 'update_logs', [
+                    'UpdatedTable' => 'Resource', 'UpdatedField' => 'Field', 'UpdatedAt' => 'Changed', 'AuthenticatableIdentifier' => 'Identity', 'UpdateMadeBy' => 'Actor',
+                ]),
+            ]),
+            self::section('access-sessions', 'Access sessions', [
+                self::list('authentication.tokens.list', 'View sessions', 'issued_tokens', [
+                    'IssuedTokenJTI' => 'Session', 'TokenState' => 'State', 'IssuedAt' => 'Issued', 'TokenExpiry' => 'Expires', 'IssuedToAuthenticatable' => 'Identity',
+                ]) + ['fields' => [self::field('authenticatable_identifier', 'Account or application ID')]],
+                self::action('authentication.tokens.revoke', 'Revoke session', 'remove', ['jti' => 'IssuedTokenJTI']),
+                self::action('authentication.tokens.revoke-all', 'Revoke all sessions', 'remove', ['authenticatable_identifier' => 'IssuedToAuthenticatable']),
+            ]),
             self::bans(),
             self::roles(),
             self::scopes(),
@@ -104,6 +116,12 @@ final class AuthDashboardSchema
             self::action('profiles.show', 'Profile details', 'detail', ['id' => 'ProfileIdentifier'], 'profile'),
             self::action('profiles.create', 'Create profile', 'create', [], 'profile', self::profileFields()),
             self::action('profiles.update', 'Edit profile', 'update', ['id' => 'ProfileIdentifier'], 'profile', self::profileFields()),
+            self::action('profiles.reservations.lookup', 'Check reservation', 'detail', ['profile_identifier' => 'ProfileIdentifier'], 'reserved'),
+            self::action('profiles.reservations.create', 'Reserve profile', 'create', ['profile_identifier' => 'ProfileIdentifier'], 'reserved', [self::field('reserved_by', 'Reserved by')]),
+            self::action('profiles.reservations.delete', 'Release reservation', 'remove', ['profile_identifier' => 'ProfileIdentifier']),
+            self::action('profiles.rejections.lookup', 'Check rejection', 'detail', ['profile_identifier' => 'ProfileIdentifier'], 'rejected'),
+            self::action('profiles.rejections.create', 'Reject profile', 'create', ['profile_identifier' => 'ProfileIdentifier'], 'rejected'),
+            self::action('profiles.rejections.delete', 'Clear rejection', 'remove', ['profile_identifier' => 'ProfileIdentifier']),
             self::action('profiles.delete', 'Delete profile', 'remove', ['id' => 'ProfileIdentifier']),
         ]);
     }
@@ -291,6 +309,9 @@ final class AuthDashboardSchema
             self::action('authentication-providers.update', 'Edit definition', 'update', $id, 'provider', $fields),
             self::action('authentication-providers.delete', 'Delete definition', 'remove', $id),
             self::action('authentication-providers.attachments.list', 'Providers linked to an identity', 'detail', [], 'attached_providers'),
+            self::action('authentication-providers.contracts', 'Sign-in contracts', 'detail', [], 'providers'),
+            self::action('authentication-providers.attachments.create', 'Link provider', 'create', ['provider_identifier' => 'AuthenticationProviderIdentifier'], 'attached'),
+            self::action('authentication-providers.attachments.update', 'Edit linked provider', 'update', [], 'attached'),
             self::action('authentication-providers.attachments.delete', 'Unlink provider', 'remove'),
             self::action('authentication-providers.blacklist.list', 'Blocked scripts', 'detail', [], 'blacklist'),
             self::action('authentication-providers.blacklist.create', 'Block script', 'create', [], 'blacklisted'),

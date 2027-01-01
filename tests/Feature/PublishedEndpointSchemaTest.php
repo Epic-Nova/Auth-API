@@ -201,6 +201,9 @@ test('migration and repeated bootstrap seed foundations without changing prior g
         ->and(Permission::query()->findOrFail('AttachableData.Manage')->bIsActive)->toBeFalse()
         ->and(Scope::query()->findOrFail('mesh.registry.read')->ScopeShard)->toBe($another->ShardIdentifier)
         ->and(Scope::query()->findOrFail('mesh.registry.read')->bIsActive)->toBeFalse()
+        ->and(Role::query()->whereKey('com.epicnova.roles.trusted-developer')->exists())->toBeTrue()
+        ->and(Permission::query()->whereKey('com.epicnova.auth.oauth-management.clients.update.client_secret_WX')->exists())->toBeTrue()
+        ->and(Scope::query()->whereKey('com.epicnova.auth.oauth-management.clients.update')->exists())->toBeTrue()
         ->and(Scope::query()->findOrFail('portal.network.read')->ScopeShard)->toBe($configured->ShardIdentifier)
         ->and(DB::connection('RestrictionsConnection')->table('AuthenticatableRoleReferences')->count())->toBe(0);
 });

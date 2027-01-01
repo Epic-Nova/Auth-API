@@ -8,6 +8,7 @@ use App\Models\Authentication\Account;
 use App\Models\Authentication\Profile;
 use App\Models\Authentication\RejectedRequestForProfileIdentifier;
 use App\Models\Authentication\ReservedProfileIdentifier;
+use App\Services\FieldAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -126,6 +127,8 @@ class ProfileController extends Controller
     /**
      * Matches: PUT /api/v1/profile/{id}
      */
+    #[FieldAccess('profile_name', 'RW')]
+    #[FieldAccess('is_verified', 'WX')]
     public function update(Request $request, string $id): JsonResponse
     {
         $profile = Profile::query()->where('ProfileIdentifier', $id)->first();

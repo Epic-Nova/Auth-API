@@ -6,6 +6,7 @@ use App\Models\Authorisation\Permission;
 use App\Models\Authorisation\Shard;
 use App\Services\Authentication\DeploymentPolicy;
 use App\Services\CdnContentAccess;
+use App\Services\ControllerCatalogue;
 use Illuminate\Database\Seeder;
 
 class PermissionSeeder extends Seeder
@@ -15,7 +16,7 @@ class PermissionSeeder extends Seeder
      */
     public function run(): void
     {
-        $permissions = [
+        $permissions = app(ControllerCatalogue::class)->permissions() + [
             'AttachableData.Manage' => 'Manage generic attachment definitions and values subject to their rules.',
             'Auth.Session.Manage' => 'Manage issued access sessions and authentication update logs.',
             'mesh.registry.read' => 'Read Celestia mesh membership.',

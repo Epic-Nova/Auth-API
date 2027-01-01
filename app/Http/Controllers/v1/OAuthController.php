@@ -10,6 +10,7 @@ use App\Models\Authentication\OAuthClient;
 use App\Models\Authentication\OAuthDeviceAuthorization;
 use App\Services\Authentication\DeploymentTokenAccess;
 use App\Services\BearerTokenService;
+use App\Services\DeveloperAccess;
 use App\Traits\IssuedTokenTrait;
 use App\Traits\LoginTokenTrait;
 use Illuminate\Cache\RateLimiter;
@@ -331,7 +332,7 @@ class OAuthController extends Controller
         }
 
         $client = OAuthClient::query()->find($authorization->OAuthClientIdentifier);
-        if (! $client || ! $client->IsActive) {
+        if (! $client || ! $client->IsActive || ! DeveloperAccess::permitsIssue($client)) {
             return response()->json(['error' => 'invalid_client'], 401);
         }
 
@@ -430,7 +431,7 @@ class OAuthController extends Controller
         }
 
         $client = OAuthClient::query()->find($clientId);
-        if (! $client || ! $client->IsActive || ! Hash::check($clientSecret, $client->ClientSecretHash)) {
+        if (! $client || ! $client->IsActive || ! DeveloperAccess::permitsIssue($client) || ! Hash::check($clientSecret, $client->ClientSecretHash)) {
             return null;
         }
 

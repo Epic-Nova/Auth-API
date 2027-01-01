@@ -10,6 +10,7 @@ use App\Services\Authentication\PortalAccountAccess;
 use App\Services\BearerTokenService;
 use App\Services\CdnContentAccess;
 use App\Services\DashboardSchemaPublication;
+use App\Services\DeveloperAccess;
 use App\Services\EndpointDiscoveryCatalog;
 use App\Services\EndpointSchemaManifest;
 use App\Services\EndpointSchemaPublication;
@@ -66,34 +67,33 @@ final class EndpointDiscoveryController extends Controller
         $isAdmin = is_array($caller['Roles'] ?? null) && in_array('com.epicnova.roles.admin', $caller['Roles'], true);
         $ownership = app(NetworkApplicationOwnership::class);
         $platformAdmin = $ownership->verifiedPlatformAdmin($caller) !== null;
+        $canOAuth = $platformAdmin || DeveloperAccess::resolve($caller) !== null;
+        $canSessions = in_array('Auth.Session.Manage', (array) ($caller['Permissions'] ?? []), true);
         $canManageProfiles = $platformAdmin || $ownership->verifiedOwner($caller) !== null;
-        $endpoints = array_values(array_filter($endpoints, fn (array $endpoint): bool =>
-            (! str_starts_with($endpoint['operation'], 'oauth-management.') || $platformAdmin)
+        $endpoints = array_values(array_filter($endpoints, fn (array $endpoint): bool => (! str_starts_with($endpoint['operation'], 'oauth-management.') || $canOAuth)
             && (! str_starts_with($endpoint['operation'], 'network-admin.server-profiles.')
                 || ($canManageProfiles && ($platformAdmin || $endpoint['operation'] !== 'network-admin.server-profiles.create-hosted')))));
         $dashboard = null;
-        if ($page === 1 && ($isAdmin || $canManageProfiles)) {
+        if ($page === 1 && ($isAdmin || $canManageProfiles || $canOAuth || $canSessions)) {
             $canManageAttachments = app(AttachmentAccess::class)->canManage($caller);
             $document = $publication->publishedSchema()['dashboard'] ?? null;
             if (! $isAdmin && is_array($document['sections'] ?? null)) {
                 $sections = array_column($document['sections'], null, 'id');
-                $visible = [];
-                for ($id = 'server-profiles'; isset($sections[$id]) && ! isset($visible[$id]); $id = $sections[$id]['parent'] ?? '') {
+                $visible = array_filter(['oauth-management' => $canOAuth, 'sessions' => $canSessions, 'access-sessions' => $canSessions]);
+                for ($id = $canManageProfiles ? 'server-profiles' : ''; isset($sections[$id]) && ! isset($visible[$id]); $id = $sections[$id]['parent'] ?? '') {
                     $visible[$id] = true;
                 }
-                $readable = array_fill_keys(array_column(array_filter($endpoints, fn (array $endpoint): bool =>
-                    $endpoint['method'] === 'GET' && $endpoint['authentication'] === 'none'), 'operation'), true);
+                $readable = array_fill_keys(array_column(array_filter($endpoints, fn (array $endpoint): bool => $endpoint['method'] === 'GET' && $endpoint['authentication'] === 'none'), 'operation'), true);
                 $document['sections'] = array_values(array_map(static function (array $section) use ($readable): array {
-                    if ($section['id'] !== 'server-profiles') {
-                        $section['operations'] = array_values(array_filter($section['operations'], fn (array $action): bool =>
-                            isset($readable[$action['operation']])));
+                    if (! in_array($section['id'], ['server-profiles', 'oauth-management', 'sessions', 'access-sessions'], true)) {
+                        $section['operations'] = array_values(array_filter($section['operations'], fn (array $action): bool => isset($readable[$action['operation']])));
                     }
 
                     return $section;
                 }, array_intersect_key($sections, $visible)));
             }
-            $visibleEndpoints = array_filter($endpoints, fn (array $endpoint): bool => $canManageAttachments
-                || ! str_starts_with($endpoint['operation'], 'attachable-data.') || $endpoint['method'] === 'GET');
+            $visibleEndpoints = array_filter($endpoints, fn (array $endpoint): bool => ($canSessions || (! str_starts_with($endpoint['operation'], 'authentication.tokens.') && ! str_starts_with($endpoint['operation'], 'authentication.audit.'))) && ($canManageAttachments
+                || ! str_starts_with($endpoint['operation'], 'attachable-data.') || $endpoint['method'] === 'GET'));
             $dashboard = DashboardSchemaPublication::project($document, array_column($visibleEndpoints, 'operation'));
         }
 
@@ -125,7 +125,7 @@ final class EndpointDiscoveryController extends Controller
             $caller = $this->caller($request, $tokens);
             abort_if(NativeOperatorAccess::recognizes($caller) && ! NativeOperatorAccess::allowsAuthOperation($operation), 404);
             if (str_starts_with($operation, 'oauth-management.')) {
-                abort_if(app(NetworkApplicationOwnership::class)->verifiedPlatformAdmin($caller) === null, 404);
+                abort_if(DeveloperAccess::resolve($caller) === null, 404);
             }
             if (str_starts_with($operation, 'network-admin.server-profiles.')) {
                 abort_unless($this->canDiscoverServerProfileOperation($caller, $operation), 404);
@@ -143,7 +143,7 @@ final class EndpointDiscoveryController extends Controller
     {
         $caller = $this->caller($request, $tokens);
         if (str_starts_with($operation, 'oauth-management.')) {
-            abort_if(app(NetworkApplicationOwnership::class)->verifiedPlatformAdmin($caller) === null, 404);
+            abort_if(DeveloperAccess::resolve($caller) === null, 404);
         }
         if (str_starts_with($operation, 'network-admin.server-profiles.')) {
             abort_unless($this->canDiscoverServerProfileOperation($caller, $operation), 404);

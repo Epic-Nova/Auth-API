@@ -8,6 +8,7 @@ use App\Models\Authentication\Account;
 use App\Models\Authentication\AccountNote;
 use App\Models\Authentication\AttachmentTarget;
 use App\Services\AttachmentAccess;
+use App\Services\FieldAccess;
 use App\Traits\LoginTokenTrait;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -145,6 +146,8 @@ class AccountController extends Controller
     /**
      * Matches: PUT /api/v1/account/{id}
      */
+    #[FieldAccess('ClosedAt', 'WX')]
+    #[FieldAccess('PurgeAfter', 'WX')]
     public function update(Request $request, string $id): JsonResponse
     {
         $account = Account::query()->where('AccountIdentifier', $id)->first();
