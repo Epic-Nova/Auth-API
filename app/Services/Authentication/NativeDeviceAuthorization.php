@@ -97,10 +97,19 @@ final class NativeDeviceAuthorization
         return $result;
     }
 
-    /** @return array<string, mixed> */
-    private function pollState(string $hash, string $challenge, bool $awaited = false, bool $wantsWait = false): array
+    /** Called only by the confidential portal exchange. Never expose approval claims to native callers. */
+    public function consumePortalApproval(#[SensitiveParameter] string $deviceCode, #[SensitiveParameter] string $verifier): ?array
     {
-        return DB::connection('AuthConnection')->transaction(function () use ($hash, $challenge, $awaited, $wantsWait): array {
+        $result = $this->pollState(hash('sha256', $deviceCode), $this->base64url(hash('sha256', $verifier, true)),
+            wantsWait: true, portalOnly: true);
+
+        return $result['portal_claims'] ?? null;
+    }
+
+    /** @return array<string, mixed> */
+    private function pollState(string $hash, string $challenge, bool $awaited = false, bool $wantsWait = false, bool $portalOnly = false): array
+    {
+        return DB::connection('AuthConnection')->transaction(function () use ($hash, $challenge, $awaited, $wantsWait, $portalOnly): array {
             $grant = NativeDeviceGrant::query()->lockForUpdate()->find($hash);
             if ($grant === null && $awaited) {
                 return ['error' => 'expired_token'];
@@ -114,6 +123,9 @@ final class NativeDeviceAuthorization
                 return ['error' => 'expired_token'];
             }
             if ($grant->State === 'Denied') {
+                return ['error' => 'access_denied'];
+            }
+            if ($portalOnly && $grant->State !== 'Approved') {
                 return ['error' => 'access_denied'];
             }
             $opensInitialWait = $wantsWait && ! $grant->bHasPolled;
@@ -131,7 +143,7 @@ final class NativeDeviceAuthorization
                 return ['error' => 'authorization_pending'];
             }
 
-            $result = $this->issueApproved($grant);
+            $result = $this->issueApproved($grant, $portalOnly);
             $grant->update(['State' => isset($result['error']) ? 'Denied' : 'Consumed', 'PortalTokenIdentifier' => null]);
 
             return $result;
@@ -181,7 +193,7 @@ final class NativeDeviceAuthorization
         return $pending;
     }
 
-    private function issueApproved(NativeDeviceGrant $grant): array
+    private function issueApproved(NativeDeviceGrant $grant, bool $portalOnly): array
     {
         $token = IssuedToken::query()->where('TokenType', 'Access')->where('TokenState', 'Active')
             ->lockForUpdate()->find($grant->PortalTokenIdentifier);
@@ -200,6 +212,11 @@ final class NativeDeviceAuthorization
                 : $this->portal->verify($claims, $token);
         } catch (RuntimeException) {
             return ['error' => 'access_denied'];
+        }
+
+        if ($portalOnly) {
+            return $audience === PortalAccountAccess::AUDIENCE
+                ? ['portal_claims' => $verified] : ['error' => 'access_denied'];
         }
 
         return $this->operator->issue($token->IssuedToAuthenticatable, $verified);

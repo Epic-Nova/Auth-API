@@ -508,6 +508,109 @@ test('rechecks the selected profile and owning Account before a code can be exch
         ->assertJsonPath('error.code', 'auth.invalid_authorization_code')->assertJsonMissingPath('identity');
 })->with(['deletion', 'suspension', 'owner change', 'account closure']);
 
+test('operator approval survives short tokens only for the same live signed-in administrator', function (string $end): void {
+    profileSelectionMigratePrivileges();
+    DB::usingConnection('RestrictionsConnection', function (): void {
+        (require database_path('migrations/RestrictionsConnection/2026_05_18_230649_create_role_permission_references_table.php'))->up();
+    });
+    (require database_path('migrations/AuthConnection/2026_11_29_110000_create_native_device_grants_table.php'))->up();
+    (require database_path('migrations/AuthConnection/2026_11_29_110001_add_native_device_wait_support.php'))->up();
+    $role = 'com.epicnova.roles.network-administrator';
+    DB::connection('RestrictionsConnection')->table('Roles')->insert(['RoleIdentifier' => $role]);
+    $references = DB::connection('RestrictionsConnection')->table('AuthenticatableRoleReferences');
+    $references->insert(['AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid(),
+        'AuthenticatableIdentifier' => $this->account->getKey(), 'RoleIdentifier' => $role]);
+    $this->travelTo(now()->startOfSecond());
+    config(['auth.jwk' => JWKFactory::createRSAKey(2048, ['alg' => 'PS512', 'use' => 'sig', 'kid' => 'operator-test'])->all(),
+        'native-login.verification_uri' => 'http://127.0.0.1:4331/network/device/']);
+    $this->client->update(['AllowedAudiences' => [PortalAccountAccess::AUDIENCE], 'AllowedScopes' => ['portal.network.read']]);
+    $pin = tempnam(sys_get_temp_dir(), 'operator-portal');
+    file_put_contents($pin, $this->client->getKey());
+    $setting = 'INFRA_PORTAL_NOVA_ID_CLIENT_ID_FILE';
+    $previous = getenv($setting);
+    putenv($setting.'='.$pin);
+    try {
+        $profile = profileSelectionCreate($this->account, 'Operations');
+        profileSelectionEnroll($this->account, ProviderVerificationClient::TOTP, [
+            'secret' => 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+            'last_accepted_timestep' => null,
+        ]);
+        $totp = profileSelectionSubmit(profileSelectionStart()->json(), 'password', ['password' => $this->password])
+            ->assertOk()->assertJsonPath('step.id', 'totp')->json();
+        $pending = profileSelectionSubmit($totp, 'totp', ['code' => '152743'])->assertOk()->json();
+        $complete = profileSelectionSubmit($pending, 'profile-selection', ['profile_id' => $profile->getKey()])->json();
+        $login = profileSelectionExchange($complete['authorization_code'], includePortalAccess: true)->assertOk()->json();
+        $exchange = '/api/v1/authentication/exchange';
+        $base = ['client_id' => $this->client->getKey(), 'client_secret' => $this->clientSecret,
+            'grant_type' => 'portal_refresh', 'refresh_token' => $login['portal_refresh']['refresh_token']];
+        $verifier = Str::random(43);
+        $device = $this->postJson('/api/v1/native-login/device-authorization', [
+            'client_id' => 'celestia-native', 'code_challenge_method' => 'S256',
+            'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
+        ])->assertOk()->json();
+        $session = Str::random(43);
+        $open = ['action' => 'open', 'handle' => $session, 'device_code' => $device['device_code'], 'code_verifier' => $verifier];
+        $renew = ['action' => 'renew', 'handle' => $session];
+        $send = fn ($op) => $this->withoutToken()->postJson($exchange, $base + ['operator' => $op]);
+        $send($renew)->assertForbidden();
+        $send($open)->assertForbidden();
+        $this->withToken($login['portal_access']['access_token'])->postJson('/api/v1/native-login/decision', [
+            'user_code' => $device['user_code'], 'decision' => 'approve',
+        ])->assertOk();
+        $send(['code_verifier' => Str::random(43)] + $open)->assertForbidden();
+        $first = $send($open)->assertOk()->assertJsonPath('operator_access.expires_in', 300)
+            ->assertJsonPath('operator_access.approved_until', now()->timestamp + 3600)->json('operator_access');
+        $send($open)->assertForbidden();
+        $send(['handle' => Str::random(43)] + $renew)->assertForbidden();
+        $this->postJson($exchange, $base)->assertOk()->assertJsonMissingPath('operator_access');
+        if ($end === 'overlap') {
+            $original = IssuedToken::where('TokenState', 'Active')->get()->sole(fn ($t) => str_contains($t->TokenPayload, 'operator_account'));
+            $expires = $original->TokenExpiry->timestamp;
+            $this->travel(250)->seconds();
+            $next = $send($renew)->assertOk()->json('operator_access');
+            expect($next['access_token'])->not->toBe($first['access_token']);
+            $send($renew)->assertOk()->assertJsonPath('operator_access.access_token', $next['access_token']);
+            expect($original->fresh()->TokenState)->toBe('Active')
+                ->and($original->fresh()->TokenExpiry->timestamp)->toBe($expires);
+            $send(['action' => 'close'] + $renew)->assertOk();
+            expect(IssuedToken::where('TokenState', 'Active')->get()->filter(fn ($t) => str_contains($t->TokenPayload, 'operator_account')))->toBeEmpty();
+
+            return;
+        }
+        if ($end === 'last minute') {
+            $this->travel(3570)->seconds();
+            $send($renew)->assertOk()->assertJsonPath('operator_access.expires_in', 30)
+                ->assertJsonPath('operator_access.approved_until', $first['approved_until']);
+            $this->travel(30)->seconds();
+            $send($renew)->assertForbidden();
+
+            return;
+        }
+        $this->travel(301)->seconds();
+        $second = $send($renew)->assertOk()->assertJsonPath('operator_access.expires_in', 300)
+            ->assertJsonPath('operator_access.approved_until', $first['approved_until'])->json('operator_access');
+        expect($second['access_token'])->not->toBe($first['access_token']);
+        $token = IssuedToken::where('TokenState', 'Active')->get()->sole(fn ($t) => str_contains($t->TokenPayload, 'operator_account'));
+        $claims = json_decode($token->TokenPayload, true);
+        expect($claims['CurrentProfile'])->toBe($profile->getKey())
+            ->and($claims['Scopes'])->toBe(['operator.network.access']);
+        match ($end) {
+            'disconnect' => $send(['action' => 'close'] + $renew)->assertOk(),
+            'revocation' => $token->update(['TokenState' => 'Revoked']),
+            'role' => $references->delete(),
+            'expiry' => $this->travel(3300)->seconds(),
+            'logout' => $this->postJson($exchange, ['grant_type' => 'portal_revoke'] + $base)->assertOk(),
+        };
+        $send($renew)->assertStatus($end === 'logout' ? 401 : 403)->assertJsonMissingPath('operator_access');
+        if (in_array($end, ['disconnect', 'logout'])) {
+            expect($token->fresh()->TokenState)->toBe('Revoked');
+        }
+    } finally {
+        putenv($previous === false ? $setting : $setting.'='.$previous);
+        unlink($pin);
+    }
+})->with(['disconnect', 'revocation', 'role', 'expiry', 'logout', 'overlap', 'last minute']);
+
 test('binds the validated profile to the issued Portal token without adding Account privileges', function (): void {
     profileSelectionMigratePrivileges();
     config(['auth.jwk' => JWKFactory::createRSAKey(2048, ['alg' => 'PS512', 'use' => 'sig', 'kid' => 'profile-selection-test'])->all()]);

@@ -79,12 +79,21 @@ final class NativeOperatorAccess
     /** @param array<string, mixed> $portalClaims */
     public function issue(string $account, array $portalClaims): array
     {
+        return $this->issueBound($account, $portalClaims, (string) Str::uuid(), PHP_INT_MAX);
+    }
+
+    /** Keep native and portal credentials short, including the final partial interval. */
+    public function issueBound(string $account, array $portalClaims, string $tokenId, int $deadline): array
+    {
         $now = now()->timestamp;
-        $tokenId = (string) Str::uuid();
+        $lifetime = min(self::TOKEN_SECONDS, $deadline - $now);
+        if ($lifetime < 1) {
+            throw new RuntimeException('Operator approval expired.');
+        }
         $payload = json_encode([
             'iat' => $now,
             'nbf' => $now,
-            'exp' => $now + self::TOKEN_SECONDS,
+            'exp' => $now + $lifetime,
             'iss' => config('auth.jwt.issuer'),
             'sub' => ['authenticatable_id:'.$account, 'account_id:'.$account],
             'aud' => [self::AUDIENCE],
@@ -98,7 +107,7 @@ final class NativeOperatorAccess
         $signed = $this->signJwt($payload, config('auth.jwk.kid'), self::JWT_TYPE);
         $this->ConstructIssuedToken($tokenId, null, $payload);
 
-        return ['access_token' => $signed, 'token_type' => 'Bearer', 'expires_in' => self::TOKEN_SECONDS];
+        return ['access_token' => $signed, 'token_type' => 'Bearer', 'expires_in' => $lifetime];
     }
 
     /** @param array<string, mixed> $claims */

@@ -798,6 +798,7 @@ class AuthenticationChallengeService
         #[\SensitiveParameter] string $clientSecret,
         bool $revoke,
         bool $includeAccountAccess = false,
+        #[\SensitiveParameter] ?array $operator = null,
     ): array {
         $portal = app(PortalAccountAccess::class);
         $client = OAuthClient::query()->find($clientId);
@@ -807,13 +808,14 @@ class AuthenticationChallengeService
 
         $key = $this->portalRefreshKey($refresh);
         try {
-            return Cache::lock($key.':lock', 5)->block(2, function () use ($key, $client, $portal, $revoke, $includeAccountAccess): array {
+            return Cache::lock($key.':lock', 5)->block(2, function () use ($key, $client, $portal, $revoke, $includeAccountAccess, $operator): array {
                 $state = Cache::get($key);
                 if (! is_array($state) || ($state['client_id'] ?? null) !== $client->getKey()
                     || ($state['expires_at'] ?? 0) <= now()->timestamp) {
                     return $this->failure(401, 'auth.invalid_credentials');
                 }
                 if ($revoke) {
+                    app(PortalOperatorSession::class)->close($state);
                     Cache::forget($key);
 
                     return $this->result(200, ['revoked' => true]);
@@ -826,11 +828,23 @@ class AuthenticationChallengeService
                 if (! $account || ! $this->credentialIsCurrent($state) || ! $this->secondFactorIsCurrent($state)
                     || ($profileId === null ? $this->profiles->hasEligibleProfiles($subject) : $profile === null)
                     || $this->identityPayload($account, $profile) === null) {
+                    app(PortalOperatorSession::class)->close($state);
                     Cache::forget($key);
 
                     return $this->failure(401, 'auth.invalid_credentials');
                 }
 
+                if ($operator !== null) {
+                    $access = app(PortalOperatorSession::class)->exchange($state, $account, $operator);
+                    if (! Cache::put($key, $state, max(1, $state['expires_at'] - now()->timestamp))) {
+                        app(PortalOperatorSession::class)->close($state);
+
+                        return $this->failure(503, 'auth.provider_unavailable');
+                    }
+
+                    return $access === null ? $this->failure(403, 'auth.access_denied')
+                        : $this->result(200, ['operator_access' => $access]);
+                }
                 $grant = ['portal_access' => $portal->issue($account, $client, $profile)];
                 // Older portal sessions requested both grants before the refresh record tracked the opt-in.
                 if ($includeAccountAccess && ($state['settings_requested'] ?? true) === true) {
