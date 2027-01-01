@@ -564,3 +564,50 @@ test('binds the validated profile to the issued Portal token without adding Acco
         unlink($path);
     }
 });
+
+test('fresh consent authentication requires the enrolled factors and cannot be exchanged for a normal session', function (): void {
+    profileSelectionMigratePrivileges();
+    config(['auth.jwk' => JWKFactory::createRSAKey(2048, ['alg' => 'PS512', 'use' => 'sig', 'kid' => 'consent-selection-test'])->all()]);
+    $this->client->update(['AllowedAudiences' => [PortalAccountAccess::AUDIENCE], 'AllowedScopes' => ['portal.network.read']]);
+    $path = tempnam(sys_get_temp_dir(), 'nova-profile-consent');
+    file_put_contents($path, $this->client->getKey());
+    $setting = 'INFRA_PORTAL_NOVA_ID_CLIENT_ID_FILE';
+    $previous = getenv($setting);
+    putenv($setting.'='.$path);
+
+    try {
+        $profile = profileSelectionCreate($this->account, 'Consent Profile');
+        profileSelectionEnroll($this->account, ProviderVerificationClient::TOTP, [
+            'secret' => 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+            'last_accepted_timestep' => null,
+        ]);
+        $request = (string) Str::uuid();
+        $challenge = $this->postJson('/api/v1/authentication/challenges', [
+            'client_id' => $this->client->getKey(), 'provider_id' => ProviderVerificationClient::PASSWORD,
+            'identifier' => $this->email, 'oauth_grant_request_id' => $request,
+        ])->assertCreated()->json();
+        $totp = profileSelectionSubmit($challenge, 'password', ['password' => $this->password])
+            ->assertOk()->assertJsonPath('step.id', 'totp')->assertJsonMissingPath('authorization_code')->json();
+        $pending = profileSelectionSubmit($totp, 'totp', ['code' => '152743'])
+            ->assertOk()->assertJsonPath('step.id', 'profile-selection')->assertJsonMissingPath('authorization_code')->json();
+        $code = profileSelectionSubmit($pending, 'profile-selection', ['profile_id' => $profile->getKey()])
+            ->assertOk()->json('authorization_code');
+        profileSelectionExchange($code, includePortalAccess: true)->assertBadRequest();
+        $exchange = [
+            'client_id' => $this->client->getKey(), 'client_secret' => $this->clientSecret, 'code' => $code,
+            'grant_type' => 'authorization_code', 'include_portal_access' => true, 'response_mode' => 'identity_only',
+            'oauth_grant_request_id' => $request,
+        ];
+        $this->postJson('/api/v1/authentication/exchange', ['oauth_grant_request_id' => (string) Str::uuid()] + $exchange)->assertBadRequest();
+        $proof = $this->postJson('/api/v1/authentication/exchange', $exchange)->assertOk()
+            ->assertJsonPath('identity.profile_id', $profile->getKey())
+            ->assertJsonMissingPath('portal_refresh')->assertJsonMissingPath('account_access')
+            ->assertJsonPath('portal_access.expires_in', 120)->json('portal_access.access_token');
+        $this->postJson('/api/v1/authentication/exchange', $exchange)->assertBadRequest();
+        $this->withToken($proof)->getJson('/api/v1/oauth/grants/list')->assertUnauthorized();
+        $this->postJson('/api/v1/oauth/grants/decision', ['request_id' => (string) Str::uuid(), 'decision' => 'approve'])->assertUnauthorized();
+    } finally {
+        putenv($previous === false ? $setting : $setting.'='.$previous);
+        unlink($path);
+    }
+});

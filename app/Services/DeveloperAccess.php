@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Authentication\OAuthClient;
+use App\Services\Health\SyntheticProbeClient;
 use Illuminate\Database\Eloquent\Builder;
 
 final readonly class DeveloperAccess
@@ -11,7 +12,7 @@ final readonly class DeveloperAccess
 
     public const string TRUSTED = 'com.epicnova.roles.trusted-developer';
 
-    private function __construct(public ?string $owner, private ?string $tier) {}
+    private function __construct(public ?string $owner, private ?string $tier, private ?string $probeId = null) {}
 
     public static function resolve(array $claims): ?self
     {
@@ -25,16 +26,44 @@ final readonly class DeveloperAccess
             }
         }
 
+        if (filled(config('infrastructure.probe_client_id_file')) && ($owner = $ownership->verifiedOwner($claims)) !== null) {
+            $id = app(SyntheticProbeClient::class)->ownedRegistration($owner->getKey());
+            if ($id !== null) {
+                return new self($owner->getKey(), null, $id);
+            }
+        }
+
         return null;
+    }
+
+    public function canDiscover(string $operation): bool
+    {
+        return $this->probeId === null || in_array($operation,
+            ['oauth-management.clients.list', 'oauth-management.clients.show', 'oauth-management.clients.update'], true);
     }
 
     public function clients(): Builder
     {
-        return OAuthClient::query()->when($this->owner, fn (Builder $query) => $query->where('DeveloperOwnerId', $this->owner));
+        return OAuthClient::query()
+            ->when($this->owner, fn (Builder $query) => $query->where('DeveloperOwnerId', $this->owner))
+            ->when($this->probeId, fn (Builder $query) => $query->whereKey($this->probeId));
     }
 
     public function check(array $input, ?OAuthClient $existing = null): void
     {
+        if ($existing?->isSyntheticProbe()) {
+            abort_unless(array_key_exists('active', $input) && ! $input['active'] && ! isset($input['client_secret'])
+                && ($input['name'] ?? $existing->ClientName) === $existing->ClientName
+                && ($input['scopes'] ?? $existing->AllowedScopes) === $existing->AllowedScopes
+                && ($input['audiences'] ?? $existing->AllowedAudiences) === $existing->AllowedAudiences
+                && (int) ($input['ttl_seconds'] ?? $existing->AccessTokenTtlSeconds) === (int) $existing->AccessTokenTtlSeconds,
+                403, 'The dedicated status reporter can only be disabled.');
+
+            return;
+        }
+        abort_if($this->probeId !== null || ($input['name'] ?? '') === SyntheticProbeClient::NAME
+            || in_array(SyntheticProbeClient::AUDIENCE, $input['audiences'] ?? [], true)
+            || in_array(SyntheticProbeClient::SCOPE, $input['scopes'] ?? [], true), 403);
         if ($this->owner === null) {
             return;
         }
@@ -44,6 +73,9 @@ final readonly class DeveloperAccess
 
     public static function permitsIssue(OAuthClient $client): bool
     {
+        if ($client->isSyntheticProbe()) {
+            return false;
+        }
         if ($client->DeveloperOwnerId === null) {
             return true;
         }

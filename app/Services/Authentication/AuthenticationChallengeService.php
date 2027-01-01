@@ -45,13 +45,14 @@ class AuthenticationChallengeService
         string $clientId,
         ?string $ipAddress,
         ?string $userAgent,
+        ?string $oauthGrantRequestId = null,
     ): array {
         if (! (bool) config('authentication-providers.experience.sign_in.enabled', true)) {
             return $this->failure(403, 'auth.sign_in_disabled');
         }
 
         $client = OAuthClient::query()->find($clientId);
-        if (! $client || ! $client->IsActive) {
+        if (! $client || ! $client->IsActive || $client->isSyntheticProbe()) {
             return $this->failure(401, 'auth.invalid_client');
         }
 
@@ -81,6 +82,7 @@ class AuthenticationChallengeService
         $state = [
             'provider_id' => $providerId,
             'subject_hash' => $this->subjectHash($identifier),
+            'oauth_grant_request_id' => $oauthGrantRequestId,
             'authenticatable_identifier' => $authenticatable?->AuthenticatableIdentifier,
             'password_attachment_id' => $passwordAttachment?->AttachedAuthenticationProviderIdentifier,
             'client_id' => $clientId,
@@ -202,9 +204,10 @@ class AuthenticationChallengeService
         bool $includePortalAccess = false,
         bool $includeAccountAccess = false,
         bool $includeNativeDeviceApproval = false,
+        ?string $oauthGrantRequestId = null,
     ): array {
         $client = OAuthClient::query()->find($clientId);
-        if (! $client || ! $client->IsActive || ! Hash::check($clientSecret, $client->ClientSecretHash)) {
+        if (! $client || ! $client->IsActive || $client->isSyntheticProbe() || ! Hash::check($clientSecret, $client->ClientSecretHash)) {
             return $this->result(401, [
                 'error' => ['code' => 'auth.invalid_client', 'message' => 'Client authentication failed.'],
             ], ['WWW-Authenticate' => 'Basic realm="oauth"']);
@@ -219,10 +222,11 @@ class AuthenticationChallengeService
 
         try {
             return Cache::lock($this->codeLockKey($codeHash), 5)->block(1, function () use (
-                $codeHash, $client, $portalAccess, $includePortalAccess, $accountAccess, $includeAccountAccess, $nativeApproval, $includeNativeDeviceApproval,
+                $codeHash, $client, $portalAccess, $includePortalAccess, $accountAccess, $includeAccountAccess, $nativeApproval, $includeNativeDeviceApproval, $oauthGrantRequestId,
             ): array {
                 $authorization = Cache::get($this->codeKey($codeHash));
                 if (! is_array($authorization)
+                    || ($authorization['oauth_grant_request_id'] ?? null) !== $oauthGrantRequestId
                     || ! hash_equals((string) ($authorization['client_id'] ?? ''), $client->OAuthClientIdentifier)
                     || (int) ($authorization['expires_at'] ?? 0) <= now()->getTimestamp()
                     || ! is_string($authorization['authenticatable_identifier'] ?? null)) {
@@ -251,6 +255,19 @@ class AuthenticationChallengeService
                     'client_id' => $client->OAuthClientIdentifier,
                     'subject_hash' => hash('sha256', $authenticatable->AuthenticatableIdentifier),
                 ]);
+
+                // Consent authentication cannot create or renew an ordinary session.
+                if ($oauthGrantRequestId !== null) {
+                    if (! $includePortalAccess || $includeAccountAccess || $includeNativeDeviceApproval) {
+                        return $this->failure(400, 'auth.invalid_authorization_code');
+                    }
+
+                    return $this->result(200, [
+                        'response_mode' => 'identity_only',
+                        'identity' => $identity,
+                        'portal_access' => $portalAccess->issue($authenticatable, $client, $profile, $oauthGrantRequestId),
+                    ]);
+                }
 
                 $grant = [];
                 if ($includeAccountAccess && $accountAccess->allows($client)) {
@@ -501,6 +518,7 @@ class AuthenticationChallengeService
             'authenticatable_identifier' => $state['authenticatable_identifier'],
             'client_id' => $state['client_id'],
             'password_attachment_id' => $state['password_attachment_id'],
+            'oauth_grant_request_id' => $state['oauth_grant_request_id'] ?? null,
             'password_credential_revision' => $state['password_credential_revision'],
             'provider_id' => $state['provider_id'],
             'totp_attachment_id' => $state['totp_attachment_id'] ?? null,

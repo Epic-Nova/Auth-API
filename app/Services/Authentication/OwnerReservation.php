@@ -10,6 +10,7 @@ use App\Models\Authentication\EmailIdentity;
 use App\Models\Authorisation\AuthenticatableRoleReference;
 use App\Models\Authorisation\Role;
 use App\Services\Identity\EmailAddressRegistry;
+use App\Services\InfrastructureServerProfiles;
 use App\Services\NetworkApplicationOwnership;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -23,6 +24,7 @@ final class OwnerReservation
         private EmailAddressRegistry $emails,
         private ProviderVerificationClient $provider,
         private ProviderCredentialAttachments $credentials,
+        private InfrastructureServerProfiles $profiles,
     ) {}
 
     private function reservation(): Builder
@@ -120,10 +122,13 @@ final class OwnerReservation
 
             $this->reservation()->update(['CodeMac' => null, 'ClaimedAt' => now()->timestamp]);
             // Restrictions uses a separate connection. Grant last, idempotently, before login becomes visible.
-            AuthenticatableRoleReference::query()->firstOrCreate(
-                ['AuthenticatableIdentifier' => $account, 'RoleIdentifier' => NetworkApplicationOwnership::ROLE],
-                ['AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid()],
-            );
+            DB::connection('RestrictionsConnection')->transaction(function () use ($account): void {
+                AuthenticatableRoleReference::query()->firstOrCreate(
+                    ['AuthenticatableIdentifier' => $account, 'RoleIdentifier' => NetworkApplicationOwnership::ROLE],
+                    ['AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid()],
+                );
+                $this->profiles->bindToActivatedOwner();
+            });
 
             return true;
         });

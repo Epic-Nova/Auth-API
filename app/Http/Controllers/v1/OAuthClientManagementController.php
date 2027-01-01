@@ -62,6 +62,7 @@ final class OAuthClientManagementController extends Controller
     {
         $access = DeveloperAccess::resolve($request->attributes->get('bearer_payload', []));
         abort_unless($access, 403);
+        abort_unless($access->canDiscover('oauth-management.clients.create'), 403);
         $input = $request->validate($this->rules());
         $access->check($input);
         $identifier = (string) Str::uuid();
@@ -126,6 +127,7 @@ final class OAuthClientManagementController extends Controller
         DB::connection('AuthConnection')->transaction(function () use ($client, $access): void {
             $identity = Authenticatable::query()->where('AuthenticatableType', 'Application')->lockForUpdate()->find($client);
             $record = $access->clients()->lockForUpdate()->findOrFail($client);
+            abort_if($record->isSyntheticProbe() || ! $access->canDiscover('oauth-management.clients.delete'), 403, 'Disable the dedicated status reporter instead.');
             $this->revoke($client);
             $record->delete();
             if ($identity && ! Server::query()->whereKey($client)->exists()) {

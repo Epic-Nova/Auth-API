@@ -68,12 +68,14 @@ final class EndpointDiscoveryController extends Controller
         $isAdmin = is_array($caller['Roles'] ?? null) && in_array('com.epicnova.roles.admin', $caller['Roles'], true);
         $ownership = app(NetworkApplicationOwnership::class);
         $platformAdmin = $ownership->verifiedPlatformAdmin($caller) !== null;
-        $canOAuth = $platformAdmin || DeveloperAccess::resolve($caller) !== null;
+        $developer = DeveloperAccess::resolve($caller);
+        $canOAuth = $developer !== null;
         $canSessions = in_array('Auth.Session.Manage', (array) ($caller['Permissions'] ?? []), true);
         $networkOwner = $ownership->verifiedOwner($caller) !== null;
         $canManageProfiles = $platformAdmin || $networkOwner;
         $endpoints = array_values(array_filter($endpoints, fn (array $endpoint): bool => (! str_starts_with($endpoint['operation'], 'accounts.invitations.') || $platformAdmin)
-            && (! str_starts_with($endpoint['operation'], 'oauth-management.') || $canOAuth)
+            && (! str_starts_with($endpoint['operation'], 'oauth.grants.') || $this->canDiscoverConsent($caller))
+            && (! str_starts_with($endpoint['operation'], 'oauth-management.') || $developer?->canDiscover($endpoint['operation']))
             && (! str_starts_with($endpoint['operation'], 'network-admin.server-profiles.')
                 || ($canManageProfiles && ($platformAdmin || $endpoint['operation'] !== 'network-admin.server-profiles.create-hosted')))));
         $dashboard = null;
@@ -138,8 +140,9 @@ final class EndpointDiscoveryController extends Controller
             abort_unless($request->bearerToken() !== null, 401);
             $caller = $this->caller($request, $tokens);
             abort_if(NativeOperatorAccess::recognizes($caller) && ! NativeOperatorAccess::allowsAuthOperation($operation), 404);
+            abort_if(str_starts_with($operation, 'oauth.grants.') && ! $this->canDiscoverConsent($caller), 404);
             if (str_starts_with($operation, 'oauth-management.')) {
-                abort_if(DeveloperAccess::resolve($caller) === null, 404);
+                abort_unless(DeveloperAccess::resolve($caller)?->canDiscover($operation), 404);
             }
             if (str_starts_with($operation, 'network-admin.server-profiles.')) {
                 abort_unless($this->canDiscoverServerProfileOperation($caller, $operation), 404);
@@ -156,8 +159,9 @@ final class EndpointDiscoveryController extends Controller
     public function show(Request $request, string $operation, EndpointDiscoveryCatalog $catalog, BearerTokenService $tokens): JsonResponse
     {
         $caller = $this->caller($request, $tokens);
+        abort_if(str_starts_with($operation, 'oauth.grants.') && ! $this->canDiscoverConsent($caller), 404);
         if (str_starts_with($operation, 'oauth-management.')) {
-            abort_if(DeveloperAccess::resolve($caller) === null, 404);
+            abort_unless(DeveloperAccess::resolve($caller)?->canDiscover($operation), 404);
         }
         if (str_starts_with($operation, 'network-admin.server-profiles.')) {
             abort_unless($this->canDiscoverServerProfileOperation($caller, $operation), 404);
@@ -167,6 +171,11 @@ final class EndpointDiscoveryController extends Controller
         abort_if($endpoint === null, 404, 'Discovery operation not found.');
 
         return response()->json(['schema_version' => 1, 'data' => $endpoint], 200, ['Cache-Control' => 'no-store', 'Vary' => 'Authorization']);
+    }
+
+    private function canDiscoverConsent(array $caller): bool
+    {
+        return ($caller['token_use'] ?? null) === PortalAccountAccess::USE && ! isset($caller['parent_jti']);
     }
 
     private function canDiscoverServerProfileOperation(array $caller, string $operation): bool

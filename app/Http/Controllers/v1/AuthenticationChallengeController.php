@@ -36,6 +36,7 @@ class AuthenticationChallengeController extends Controller
             $validated['client_id'],
             $request->ip(),
             $request->userAgent(),
+            $validated['oauth_grant_request_id'] ?? null,
         );
 
         return response()->json($result['body'], $result['status'], $result['headers']);
@@ -78,6 +79,7 @@ class AuthenticationChallengeController extends Controller
             $request->boolean('include_portal_access'),
             $request->boolean('include_account_access'),
             $request->boolean('include_native_device_approval'),
+            $validated['oauth_grant_request_id'] ?? null,
         );
 
         return response()->json($result['body'], $result['status'], $result['headers']);
@@ -136,7 +138,7 @@ class AuthenticationChallengeController extends Controller
 
         $client = OAuthClient::query()->where('IsActive', true)->find($id);
 
-        return $client?->getKey() === $id && Hash::check($secret, $client->ClientSecretHash) ? $id : null;
+        return $client?->getKey() === $id && ! $client->isSyntheticProbe() && Hash::check($secret, $client->ClientSecretHash) ? $id : null;
     }
 
     private function unauthorizedRecovery(): JsonResponse

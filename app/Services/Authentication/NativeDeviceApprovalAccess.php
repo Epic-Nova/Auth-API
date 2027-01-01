@@ -31,7 +31,7 @@ final class NativeDeviceApprovalAccess
     public function allows(OAuthClient $client): bool
     {
         $path = config('native-login.novaverse_client_id_file');
-        if (config('infrastructure.dev_sandbox') !== 'development' || ! $client->IsActive
+        if (config('infrastructure.dev_sandbox') !== 'development' || ! $client->IsActive || $client->isSyntheticProbe()
             || ! is_string($path) || ! is_file($path) || ! is_readable($path)) {
             return false;
         }

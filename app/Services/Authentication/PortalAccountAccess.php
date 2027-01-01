@@ -20,6 +20,14 @@ final class PortalAccountAccess
 
     public const string USE = 'portal_account';
 
+    public const string APPROVAL_USE = 'oauth_grant_approval';
+
+    public const string APPROVAL_TYPE = 'oauth-grant-approval+jwt';
+
+    private const string APPROVAL_AUDIENCE = 'nova.grants.approval';
+
+    private const string APPROVAL_SCOPE = 'oauth.grants.decision';
+
     private const string SCOPE = 'portal.network.read';
 
     public function __construct(private LoginProfileSelection $profiles) {}
@@ -39,7 +47,7 @@ final class PortalAccountAccess
     }
 
     /** @return array{access_token: string, expires_in: int} */
-    public function issue(Authenticatable $identity, OAuthClient $client, ?Profile $profile = null): array
+    public function issue(Authenticatable $identity, OAuthClient $client, ?Profile $profile = null, ?string $oauthGrantRequestId = null): array
     {
         if ($identity->AuthenticatableType !== 'Account' || ! $this->allows($client)) {
             throw new RuntimeException('Portal access requires the configured client and a verified Account.');
@@ -50,7 +58,8 @@ final class PortalAccountAccess
             throw new RuntimeException('The selected profile does not belong to the verified Account.');
         }
 
-        $lifetime = max(1, min((int) $client->AccessTokenTtlSeconds, 300));
+        $approval = $oauthGrantRequestId !== null;
+        $lifetime = max(1, min((int) $client->AccessTokenTtlSeconds, $approval ? 120 : 300));
         $now = now()->timestamp;
         $tokenId = (string) Str::uuid();
         $payload = json_encode([
@@ -59,13 +68,13 @@ final class PortalAccountAccess
             'exp' => $now + $lifetime,
             'iss' => config('auth.jwt.issuer'),
             'sub' => ['authenticatable_id:'.$identifier, 'account_id:'.$identifier],
-            'aud' => [self::AUDIENCE],
-            'Scopes' => [self::SCOPE],
+            'aud' => [$approval ? self::APPROVAL_AUDIENCE : self::AUDIENCE],
+            'Scopes' => [$approval ? self::APPROVAL_SCOPE : self::SCOPE],
             'jti' => $tokenId,
             'client_id' => $client->OAuthClientIdentifier,
-            'token_use' => self::USE,
-        ] + ($profile === null ? [] : ['CurrentProfile' => $profile->getKey()]) + $this->privileges($identity), JSON_THROW_ON_ERROR);
-        $signed = $this->signJwt($payload, config('auth.jwk.kid'));
+            'token_use' => $approval ? self::APPROVAL_USE : self::USE,
+        ] + ($approval ? ['oauth_grant_request_id' => $oauthGrantRequestId] : []) + ($profile === null ? [] : ['CurrentProfile' => $profile->getKey()]) + $this->privileges($identity), JSON_THROW_ON_ERROR);
+        $signed = $this->signJwt($payload, config('auth.jwk.kid'), $approval ? self::APPROVAL_TYPE : null);
         $this->ConstructIssuedToken($tokenId, null, $payload);
 
         return ['access_token' => $signed, 'expires_in' => $lifetime];
@@ -75,8 +84,16 @@ final class PortalAccountAccess
     {
         $identifier = $token->IssuedToAuthenticatable;
         $now = now()->timestamp;
+        $approval = ($payload['token_use'] ?? null) === self::APPROVAL_USE;
+        if ($approval && (request()->method() !== 'POST' || request()->route()?->uri() !== 'api/v1/oauth/grants/decision'
+            || request()->json('decision') !== 'approve' || ! is_string($payload['oauth_grant_request_id'] ?? null)
+            || request()->json('request_id') !== $payload['oauth_grant_request_id']
+            || ! is_int($payload['iat'] ?? null) || $payload['iat'] > $now || $payload['iat'] < $now - 120)) {
+            throw new RuntimeException('Consent credential outside its allowed scope.');
+        }
         if ($token->IssuedRefreshTokenJTI !== null || ($payload['sub'] ?? null) !== ['authenticatable_id:'.$identifier, 'account_id:'.$identifier]
-            || ($payload['aud'] ?? null) !== [self::AUDIENCE]
+            || ($payload['aud'] ?? null) !== [$approval ? self::APPROVAL_AUDIENCE : self::AUDIENCE]
+            || ($payload['Scopes'] ?? null) !== [$approval ? self::APPROVAL_SCOPE : self::SCOPE]
             || ($payload['iss'] ?? null) !== config('auth.jwt.issuer')
             || ! is_int($payload['nbf'] ?? null) || $payload['nbf'] > $now
             || ! is_int($payload['exp'] ?? null) || $payload['exp'] <= $now

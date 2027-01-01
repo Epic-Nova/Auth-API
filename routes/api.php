@@ -30,11 +30,13 @@ use App\Http\Controllers\v1\NetworkServerProfileController;
 use App\Http\Controllers\v1\NovaVerseInboxController;
 use App\Http\Controllers\v1\OAuthClientManagementController;
 use App\Http\Controllers\v1\OAuthController;
+use App\Http\Controllers\v1\OAuthGrantController;
 use App\Http\Controllers\v1\OwnerReservationController;
 use App\Http\Controllers\v1\ProfileController;
 use App\Http\Controllers\v1\ServerLoginController;
 use App\Http\Controllers\v1\ShardController;
 use App\Http\Controllers\v1\StorageCatalogController;
+use App\Http\Controllers\v1\SyntheticProbeController;
 use App\Http\Middleware\AuthenticateAccountSettings;
 use App\Services\Authentication\LoginProfileSelection;
 use Illuminate\Support\Facades\Route;
@@ -51,6 +53,11 @@ Route::post('/v1/internal/novaverse/invitations/claim', [OwnerReservationControl
 Route::post('/v1/internal/novaverse/inbox/attachments/{action}', NovaVerseInboxController::class)
     ->where('action', 'read|store')
     ->middleware('throttle:240,1,novaverse-inbox');
+Route::post('/v1/internal/probes/token', [SyntheticProbeController::class, 'token'])
+    ->middleware('throttle:30,1,synthetic-probes-token');
+Route::get('/v1/internal/probes/auth-api/{check}', [SyntheticProbeController::class, 'check'])
+    ->whereIn('check', SyntheticProbeController::CHECKS)
+    ->middleware('throttle:240,1,synthetic-probes-read');
 Route::post('/v1/internal/workload/verify', [ServerLoginController::class, 'verifyInfrastructureAccess'])
     ->middleware('throttle:600,1,workload-verifier');
 Route::post('/v1/authentication/deployment-token', DeploymentTokenController::class)
@@ -225,6 +232,15 @@ Route::prefix('v1/oauth-management/clients')->controller(OAuthClientManagementCo
         Route::get('/{client}', 'show')->whereUuid('client');
         Route::patch('/{client}', 'update')->whereUuid('client');
         Route::delete('/{client}', 'destroy')->whereUuid('client');
+    });
+
+Route::prefix('v1/oauth/grants')->controller(OAuthGrantController::class)
+    ->middleware(['auth.bearer', 'throttle:60,1,oauth-grants'])->group(function (): void {
+        Route::get('/catalog', 'catalog');
+        Route::post('/request', 'requestGrant');
+        Route::post('/decision', 'decision');
+        Route::get('/list', 'index');
+        Route::delete('/{id}', 'revoke')->whereUuid('id');
     });
 
 Route::prefix('v1/oauth')->controller(OAuthController::class)->group(function (): void {

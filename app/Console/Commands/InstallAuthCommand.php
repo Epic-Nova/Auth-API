@@ -2,8 +2,10 @@
 
 namespace App\Console\Commands;
 
+use DomainException;
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
+use InvalidArgumentException;
 
 final class InstallAuthCommand extends Command
 {
@@ -11,7 +13,7 @@ final class InstallAuthCommand extends Command
 
     protected $signature = 'infra:install-auth
         {--generate-missing-key : Generate a local APP_KEY only when none is configured}
-        {--with-profile : Initialize the configured Auth API Application and private Shard}
+        {--with-profile : Require the configured Auth API Application and private Shard}
         {--force : Run in production without confirmation}';
 
     protected $description = 'Migrate Auth and Restrictions in order and seed network definitions';
@@ -40,13 +42,18 @@ final class InstallAuthCommand extends Command
             }
         }
 
-        if ($this->option('with-profile')) {
-            $result = $this->call('infra:seed-auth');
-            if ($result !== self::SUCCESS) {
-                return $result;
-            }
+        if ($this->option('with-profile') && blank(config('infrastructure.auth_profile_key_file'))) {
+            $this->error('Configure the Auth API public profile key.');
+
+            return self::INVALID;
         }
 
-        return $this->call('db:seed', ['--database' => 'AuthConnection', '--force' => true]);
+        try {
+            return $this->call('db:seed', ['--database' => 'AuthConnection', '--force' => true]);
+        } catch (DomainException|InvalidArgumentException $exception) {
+            $this->error($exception->getMessage());
+
+            return $exception instanceof InvalidArgumentException ? self::INVALID : self::FAILURE;
+        }
     }
 }

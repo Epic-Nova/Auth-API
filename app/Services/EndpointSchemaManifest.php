@@ -9,12 +9,30 @@ final class EndpointSchemaManifest
     /** @return array<string, array<string, mixed>> */
     public static function contracts(): array
     {
-        $contracts = self::serviceContracts() + self::oauthManagementContracts() + self::serverProfileContracts() + self::cdnPolicyContracts() + self::storageCatalogContracts() + self::authorisationContracts() +
+        $contracts = self::serviceContracts() + self::oauthGrantContracts() + self::oauthManagementContracts() + self::serverProfileContracts() + self::cdnPolicyContracts() + self::storageCatalogContracts() + self::authorisationContracts() +
             self::attachmentContracts() + self::accountContracts() + self::administrativeContracts() +
             self::administrativeRelationships() + self::credentialContracts();
         ksort($contracts);
 
         return $contracts;
+    }
+
+    private static function oauthGrantContracts(): array
+    {
+        $base = '/api/v1/oauth/grants';
+
+        return [
+            'oauth.grants.catalog' => self::entry('GET', $base.'/catalog', 'List supported consent pairs and eligible clients and resources for this account.', auth: true,
+                optionalQuery: ['client_id' => 'string', 'zone' => 'string'],
+                returns: ['zones' => 'array', 'zone' => 'string', 'access' => 'array', 'clients' => 'array', 'resources' => 'array']),
+            'oauth.grants.request' => self::entry('POST', $base.'/request', 'Prepare a five-minute consent request for explicit resource IDs and matching pairs.', auth: true,
+                body: ['client_id' => 'string', 'zone' => 'string', 'scopes' => 'array', 'permissions' => 'array', 'resources' => 'array'],
+                returns: ['request_id' => 'string', 'expires_at' => 'string', 'grant' => 'object']),
+            'oauth.grants.decision' => self::entry('POST', $base.'/decision', 'Deny a request or approve it once with fresh Nova ID authentication bound to that request.', auth: true,
+                body: ['request_id' => 'string', 'decision' => 'string'], returns: ['status' => 'string', 'grant_id' => 'string']),
+            'oauth.grants.list' => self::entry('GET', $base.'/list', 'List your unexpired approvals.', auth: true, returns: ['data' => 'array']),
+            'oauth.grants.revoke' => self::entry('DELETE', $base.'/{id}', 'Revoke your approval immediately.', auth: true, pathFields: ['id' => 'string'], returns: self::status()),
+        ];
     }
 
     private static function oauthManagementContracts(): array
@@ -391,14 +409,14 @@ final class EndpointSchemaManifest
             'authentication.reservations.claim' => self::entry('POST', $base.'/reservations/claim', 'Activate a reserved Account through the confidential Portal client.', public: false,
                 body: $clientCredentials + ['identifier' => 'string', 'code' => 'string', 'password' => 'string'], returns: ['claimed' => 'boolean']),
             'authentication.challenges.start' => self::entry('POST', $base.'/challenges', 'Discover first-factor providers or start the selected Nova ID challenge.', public: false,
-                body: ['identifier' => 'string', 'client_id' => 'string'], optionalBody: ['provider_id' => 'string', 'intent' => 'string'],
+                body: ['identifier' => 'string', 'client_id' => 'string'], optionalBody: ['provider_id' => 'string', 'intent' => 'string', 'oauth_grant_request_id' => 'string'],
                 returns: ['status' => 'string', 'providers' => 'array', 'challenge_id' => 'string', 'provider_id' => 'string', 'step' => 'object', 'submission_nonce' => 'string', 'expires_in' => 'integer']),
             'authentication.challenges.submit' => self::entry('POST', $base.'/challenges/{challengeId}/steps/{stepId}', 'Submit the current password or enrolled second factor.', public: false,
                 pathFields: ['challengeId' => 'string', 'stepId' => 'string'], body: ['client_id' => 'string', 'submission_nonce' => 'string'], optionalBody: ['provider' => 'object', 'fields' => 'object'],
                 returns: ['status' => 'string', 'provider_id' => 'string', 'providers' => 'array', 'step' => 'object', 'submission_nonce' => 'string', 'expires_in' => 'integer',
                     'authorization_code' => 'string', 'code_expires_in' => 'integer']),
             'authentication.exchange' => self::entry('POST', $base.'/exchange', 'Exchange a one-time Nova ID code for the verified identity using confidential OAuth client credentials.',
-                public: false, body: $clientCredentials + ['grant_type' => 'string', 'code' => 'string'], optionalBody: ['response_mode' => 'string'],
+                public: false, body: $clientCredentials + ['grant_type' => 'string', 'code' => 'string'], optionalBody: ['response_mode' => 'string', 'include_portal_access' => 'boolean', 'oauth_grant_request_id' => 'string'],
                 returns: ['response_mode' => 'string', 'identity' => 'object']),
             'authentication.password-recovery.request' => self::entry('POST', $base.'/password/reset/request', 'Request account recovery from a configured confidential OAuth client.', public: false,
                 body: ['email' => 'string'], returns: self::status()),

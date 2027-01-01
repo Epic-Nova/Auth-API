@@ -235,6 +235,11 @@ test('publishes external endpoint contracts on the configured Server Application
     $tokens = $this->mock(BearerTokenService::class);
     $tokens->shouldReceive('resolvePayloadFromBearer')->with('catalog-user')->andReturn(['jti' => 'catalog-fixture']);
     $tokens->shouldReceive('resolvePayloadFromBearer')->with('invalid')->andThrow(new RuntimeException('Invalid credential.'));
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('portal-consent')->andReturn(['token_use' => 'portal_account']);
+    $this->getJson($path.'/oauth.grants.catalog')->assertNotFound();
+    $this->withToken('catalog-user')->getJson($path.'/oauth.grants.request')->assertNotFound();
+    $this->withToken('portal-consent')->getJson($path.'/oauth.grants.request')->assertOk()
+        ->assertJsonPath('data.authentication', 'required')->assertJsonPath('data.path', '/api/v1/oauth/grants/request');
     $this->withToken('catalog-user')->getJson($path.'/network-admin.applications.list')->assertOk()
         ->assertHeader('Vary', 'Authorization')
         ->assertJsonPath('data.authentication', 'required')
@@ -349,7 +354,7 @@ test('every published route has reviewed editor placements or a dedicated flow a
             ->and(NativeOperatorAccess::allowsAuthOperation($id))->toBe($entry['nativeBoundOperation']);
     }
     expect($placements)->toHaveCount(119)
-        ->and($coverage)->toHaveCount(144)
+        ->and($coverage)->toHaveCount(149)
         ->and(array_intersect_key($coverage, array_flip(DashboardSchemaPublication::STORAGE_OPERATIONS)))->toHaveCount(2)
         ->and(array_intersect_key($coverage, array_flip(DashboardSchemaPublication::CDN_OPERATIONS)))->toHaveCount(3);
 
@@ -413,6 +418,11 @@ test('exports only the aliases authorized by the configured Shard and authentica
     ]);
     $sessions = $this->withToken('session-manager')->getJson($path)->assertOk()->json('dashboard.sections');
     expect(array_column($sessions, 'id'))->toBe(['sessions', 'access-sessions']);
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('portal-consent')->andReturn(['token_use' => 'portal_account']);
+    $this->getJson($path.'/oauth.grants.catalog')->assertNotFound();
+    $this->withToken('catalog-user')->getJson($path.'/oauth.grants.request')->assertNotFound();
+    $this->withToken('portal-consent')->getJson($path.'/oauth.grants.request')->assertOk()
+        ->assertJsonPath('data.authentication', 'required')->assertJsonPath('data.path', '/api/auth/v1/oauth/grants/request');
     $this->withToken('catalog-user')->getJson($path.'/network-admin.applications.list')->assertOk()
         ->assertJsonPath('data.path', '/api/auth/v1/network-admin/applications')
         ->assertJsonPath('data.authentication', 'required');

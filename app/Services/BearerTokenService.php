@@ -115,6 +115,14 @@ class BearerTokenService
             return app(NativeOperatorAccess::class)->verify($payload, $issuedToken, request());
         }
 
+        if ($type === PortalAccountAccess::APPROVAL_TYPE || ($payload['token_use'] ?? null) === PortalAccountAccess::APPROVAL_USE) {
+            if ($type !== PortalAccountAccess::APPROVAL_TYPE || ($payload['token_use'] ?? null) !== PortalAccountAccess::APPROVAL_USE) {
+                throw new RuntimeException('Invalid consent credential type.');
+            }
+
+            return app(PortalAccountAccess::class)->verify($payload, $issuedToken);
+        }
+
         if (($payload['token_use'] ?? null) === PortalAccountAccess::USE) {
             return app(PortalAccountAccess::class)->verify($payload, $issuedToken);
         }

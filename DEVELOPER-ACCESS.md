@@ -81,10 +81,10 @@ Revoke or finish live invitations before rotating the application key.
 ## Editor coverage
 
 Use [the reviewed coverage list](tests/Fixtures/auth-editor-coverage.json) to
-review changes to the published contract. It covers the 144 published operations
+review changes to the published contract. It covers the 149 published operations
 at this revision. Platform editors reference 119 distinct operations across 16
-sections, 20 identity and workload operations use dedicated clients, and 5 belong
-to Storage and CDN. Internal routes and aliases are outside that contract.
+sections. Dedicated clients cover 20 identity and workload operations and 5
+[OAuth consent operations](docs/OAUTH-GRANTS.md). The remaining 5 belong to Storage and CDN. Internal routes and aliases are outside that contract.
 Publishing a button cannot grant native access to an endpoint.
 
 The portal requests pages of 20 endpoints so that the first page with the full

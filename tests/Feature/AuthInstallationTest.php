@@ -44,6 +44,7 @@ beforeEach(function (): void {
         'infrastructure.auth_shard_identifier' => 'infra.auth-api',
         'infrastructure.auth_identity_uuid' => (string) Str::uuid(),
         'infrastructure.auth_profile_key_file' => null,
+        'infrastructure.storage_profile_key_file' => null,
         'infrastructure.demo_workload_access' => false,
         'infrastructure.gateway_access.environment.development.Roles' => ['operator.tester'],
         'infrastructure.gateway_access.deployment.testing.Permissions' => ['operator.approved'],
@@ -308,6 +309,8 @@ test('only a reserved owner can finish the initial network administrator login',
         $tokens->shouldReceive('resolvePayloadFromBearer')->with('admin')->andReturn($admin);
         $path = '/api/v1/account-invitations';
         $discovery = '/api/v1/discovery/endpoints?per_page=50';
+        $this->withToken('network')->getJson('/api/v1/network-admin/server-profiles?search=auth-api')
+            ->assertOk()->assertJsonPath('data.0.application_id', config('infrastructure.auth_identity_uuid'));
         $this->withToken('network')->getJson($path)->assertForbidden();
         $this->getJson($discovery)->assertOk()->assertJsonPath('dashboard_access', 'network-admin')->assertJsonMissing(['id' => 'invitations']);
         $this->withToken('admin')->getJson($path)->assertForbidden();
@@ -421,4 +424,106 @@ test('NovaVerse stores immutable private inbox records per active confidential c
         ->and($definition->attachedData()->first()->attachedOn?->getKey())->toBe($client)
         ->and(AttachableData::query()->generic()->find($definition->getKey()))->toBeNull();
     $this->getJson('/api/v1/attachable-data/lookup?AttachableDataName='.$definition->getKey())->assertNotFound();
+});
+
+test('the base seed registers private Auth and Storage profiles and only the activated owner may manage them', function (): void {
+    $actor = (string) Str::uuid();
+    $auth = config('infrastructure.auth_identity_uuid');
+    $storage = (string) Str::uuid();
+    $files = [];
+    foreach (['auth', 'storage'] as $name) {
+        $files[$name] = tempnam(sys_get_temp_dir(), 'api-profile-');
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        file_put_contents($files[$name], openssl_pkey_get_details($key)['key']);
+    }
+    $files['gateway'] = tempnam(sys_get_temp_dir(), 'provider-');
+    file_put_contents($files['gateway'], Str::random(43));
+    config([
+        'app.key' => 'base64:'.base64_encode(random_bytes(32)),
+        'infrastructure.auth_profile_key_file' => $files['auth'],
+        'infrastructure.storage_profile_key_file' => $files['storage'],
+        'infrastructure.storage_catalog_shard' => 'infra.storage-api',
+        'infrastructure.storage_catalog_application_uuid' => $storage,
+        'authentication-providers.providers' => array_map(fn ($package) => $package['contract'], config('authentication-providers.hosted_packages')),
+        'authentication-providers.gateway.origin' => 'https://gateway.fixture',
+        'authentication-providers.gateway.token_file' => $files['gateway'],
+    ]);
+    try {
+        $this->artisan('infra:install-auth')->assertSuccessful();
+        $this->artisan('db:seed')->assertSuccessful();
+        $owner = app(OwnerReservation::class);
+        $email = 'owner@example.test';
+        $code = $owner->reserve('infra.auth-api', $actor, $email);
+        $repair = ['--reconcile-owner' => true];
+        $this->artisan('infra:seed-auth', $repair)->assertSuccessful();
+        $apps = Authenticatable::query()->where('AuthenticatableType', 'Application');
+        $storageProfile = Shard::query()->findOrFail('infra.storage-api');
+        expect($apps->count())->toBe(2)
+            ->and((clone $apps)->whereNotNull('ApplicationOwnerAccountIdentifier')->count())->toBe(0)
+            ->and(Shard::query()->count())->toBe(2)
+            ->and($storageProfile->ServerAuthenticatableIdentifier)->toBe($storage)
+            ->and($storageProfile->InfrastructureBootstrap)->toBe(['service' => 'storage-api'])
+            ->and($storageProfile->publicRoutePrefix())->toBe('storage')
+            ->and($storageProfile->InfrastructureVpnAccess)->toBe(ShardVpnAccess::PrivateNetwork)
+            ->and($storageProfile->bInfrastructureRabbitPublicInbox)->toBeFalse()
+            ->and($storageProfile->bEnableParentShardInheritance)->toBeFalse()
+            ->and($storageProfile->ShardPublicKey)->toBe(trim(file_get_contents($files['storage'])))
+            ->and(AuthenticatableRoleReference::query()->sole()->AuthenticatableIdentifier)->toBe($auth)
+            ->and(AuthenticatablePermissionReference::count())->toBe(0);
+        Http::fake(['https://gateway.fixture/providers/v1/action' => Http::response([
+            'valid' => true, 'replacement_document' => '{"fixture":"credential"}',
+        ])]);
+        expect($owner->claim($email, $code, 'fixture-password-only'))->toBeTrue()
+            ->and((clone $apps)->where('ApplicationOwnerAccountIdentifier', $actor)->count())->toBe(2)
+            ->and(AuthenticatableRoleReference::query()->where('AuthenticatableIdentifier', $actor)->sole()->RoleIdentifier)
+            ->toBe('com.epicnova.roles.network-administrator');
+
+        $tokens = $this->mock(BearerTokenService::class);
+        $tokens->shouldReceive('resolvePayloadFromBearer')->with('network')->andReturn([
+            'jti' => 'portal', 'sub' => ['account_id:'.$actor, 'authenticatable_id:'.$actor],
+            'Roles' => ['com.epicnova.roles.network-administrator'], 'Permissions' => [],
+        ]);
+        foreach (['auth-api' => $auth, 'storage-api' => $storage] as $service => $id) {
+            $this->withToken('network')->getJson('/api/v1/network-admin/server-profiles?search='.$service)
+                ->assertOk()->assertJsonPath('manage_hosted', false)->assertJsonPath('pagination.total', 1)
+                ->assertJsonPath('data.0.application_id', $id)->assertJsonPath('data.0.service', $service);
+        }
+
+        // Existing installations may be missing the service tag and ownership links.
+        $apps->update(['ApplicationOwnerAccountIdentifier' => null]);
+        $storageProfile->forceFill(['InfrastructureBootstrap' => ['operator' => 1], 'ShardDescription' => 'Operator label'])->save();
+        $this->artisan('infra:seed-auth', $repair)->assertSuccessful();
+        $this->artisan('infra:seed-auth', $repair)->assertSuccessful();
+        expect((clone $apps)->where('ApplicationOwnerAccountIdentifier', $actor)->count())->toBe(2)
+            ->and($storageProfile->refresh()->InfrastructureBootstrap)->toBe(['service' => 'storage-api', 'operator' => 1])
+            ->and($storageProfile->ShardDescription)->toBe('Operator label')
+            ->and(AuthenticatableRoleReference::count())->toBe(2)
+            ->and(AuthenticatablePermissionReference::count())->toBe(0);
+
+        $other = (string) Str::uuid();
+        Authenticatable::query()->create(['AuthenticatableIdentifier' => $other, 'AuthenticatableType' => 'Account']);
+        Account::query()->create(['AccountIdentifier' => $other, 'Region' => 'Europe']);
+        $apps->update(['ApplicationOwnerAccountIdentifier' => null]);
+        (clone $apps)->whereKey($storage)->update(['ApplicationOwnerAccountIdentifier' => $other]);
+        $this->artisan('infra:seed-auth', $repair)->assertFailed();
+        expect((clone $apps)->findOrFail($storage)->ApplicationOwnerAccountIdentifier)->toBe($other)
+            ->and((clone $apps)->findOrFail($auth)->ApplicationOwnerAccountIdentifier)->toBeNull();
+
+        $apps->update(['ApplicationOwnerAccountIdentifier' => null]);
+        AuthenticatableRoleReference::query()->where('AuthenticatableIdentifier', $actor)->delete();
+        $this->artisan('infra:seed-auth', $repair)->assertFailed();
+        expect((clone $apps)->whereNotNull('ApplicationOwnerAccountIdentifier')->count())->toBe(0)
+            ->and(AuthenticatableRoleReference::query()->sole()->AuthenticatableIdentifier)->toBe($auth);
+
+        config(['infrastructure.storage_profile_key_file' => $files['auth']]);
+        $this->artisan('infra:seed-auth')->assertExitCode(2);
+        config(['infrastructure.storage_profile_key_file' => $files['storage']]);
+        $storageProfile->forceFill(['bIsActive' => false])->save();
+        $this->artisan('infra:seed-auth')->assertFailed();
+        expect($storageProfile->refresh()->bIsActive)->toBeFalse();
+    } finally {
+        foreach ($files as $file) {
+            unlink($file);
+        }
+    }
 });
