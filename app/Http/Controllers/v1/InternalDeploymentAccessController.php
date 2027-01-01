@@ -71,7 +71,9 @@ final class InternalDeploymentAccessController extends Controller
         try {
             $claims = $this->access->authenticate($request, $this->tokens);
             if (DeploymentTokenAccess::isBound($claims)) {
-                $allowed = $claims['Environment'] === $input['environment'] && $claims['Deployment'] === $input['deployment']
+                // A network switch selects a Primary, never a direct instance.
+                $allowed = ! isset($claims['Network'])
+                    && $claims['Environment'] === $input['environment'] && $claims['Deployment'] === $input['deployment']
                     && (! isset($input['shard']) || $claims['Shard'] === $input['shard'])
                     && in_array(DeploymentPolicy::BYPASS, $claims['Permissions'], true);
             } else {

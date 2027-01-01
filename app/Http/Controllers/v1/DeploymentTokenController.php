@@ -18,7 +18,7 @@ final class DeploymentTokenController extends Controller
         try {
             $result = $access->issue(
                 $access->authenticate($request, $tokens), $target['environment'], $target['deployment'],
-                $target['shard'], $target['bMinimizeTokenSize'] ?? false,
+                $target['shard'], $target['bMinimizeTokenSize'] ?? false, $target['network'] ?? null,
             );
         } catch (RuntimeException $exception) {
             $status = $exception instanceof QueryException ? 503 : match ($exception->getCode()) {

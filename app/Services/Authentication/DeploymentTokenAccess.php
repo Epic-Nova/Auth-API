@@ -44,15 +44,18 @@ final class DeploymentTokenAccess
     }
 
     /** @return array{token_type: string, access_token: string, expires_in: int} */
-    public function issue(array $parent, string $environment, string $deployment, string $shard, bool $minimize): array
+    public function issue(array $parent, string $environment, string $deployment, string $shard, bool $minimize, ?string $network = null): array
     {
         $portal = ($parent['token_use'] ?? null) === PortalAccountAccess::USE;
         if ((! $portal && isset($parent['token_use'])) || isset($parent['parent_jti'])) {
             throw new RuntimeException('Only account sessions can be exchanged.');
         }
+        if ($network !== null && (! $portal || ! $minimize || ! preg_match('~\A[a-z][a-z0-9-]{0,46}\z~', $network))) {
+            throw new RuntimeException('Only a minimized portal grant can enter a network.', 403);
+        }
         $grants = $this->policy->grants($parent);
-        if (! $this->policy->permitsShard($grants, $shard)
-            || ! $this->policy->permits($grants, $environment, $deployment)) {
+        if (! ($network !== null && $this->policy->permitsPortalNetwork($grants, $environment, $deployment, $shard))
+            && (! $this->policy->permitsShard($grants, $shard) || ! $this->policy->permits($grants, $environment, $deployment))) {
             throw new RuntimeException('Deployment access denied.', 403);
         }
 
@@ -72,6 +75,9 @@ final class DeploymentTokenAccess
             'Environment' => $environment, 'Deployment' => $deployment, 'Shard' => $shard,
             'aud' => $portal ? $parent['aud'] : [$shard],
         ] + array_intersect_key($parent, array_flip(['CurrentProfile', 'client_id'])) + $grants;
+        if ($network !== null) {
+            $context['Network'] = $network;
+        }
         $record = $account;
         if ($minimize) {
             $record = json_encode(['jti' => $id, 'account' => $account, 'context' => $context], JSON_THROW_ON_ERROR);
@@ -128,8 +134,9 @@ final class DeploymentTokenAccess
             $claims = app(PortalAccountAccess::class)->verify($claims, $issued);
         }
         $grants = $this->policy->grants($claims);
-        if (! $this->policy->permitsShard($grants, $claims['Shard'])
-            || ! $this->policy->permits($grants, $claims['Environment'], $claims['Deployment'])) {
+        if (! (isset($claims['Network']) && $this->policy->permitsPortalNetwork($grants, $claims['Environment'], $claims['Deployment'], $claims['Shard']))
+            && (! $this->policy->permitsShard($grants, $claims['Shard'])
+                || ! $this->policy->permits($grants, $claims['Environment'], $claims['Deployment']))) {
             throw new RuntimeException('Deployment access denied.', 403);
         }
 

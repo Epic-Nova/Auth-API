@@ -426,7 +426,7 @@ final class EndpointSchemaManifest
                 body: $identity + ['provider_identifier' => 'string', 'input' => 'string'], optionalBody: ['parameters' => 'array'], returns: $tokenPair),
             'authentication.deployment-token' => self::entry('POST', $base.'/deployment-token', 'Exchange an active Account session for a deployment-bound access token.', auth: true,
                 body: ['environment' => 'string', 'deployment' => 'string', 'shard' => 'string'],
-                optionalBody: ['bMinimizeTokenSize' => 'boolean'],
+                optionalBody: ['bMinimizeTokenSize' => 'boolean', 'network' => 'string'],
                 returns: ['token_type' => 'string', 'access_token' => 'string', 'expires_in' => 'integer']),
             'authentication.refresh' => self::entry('POST', $base.'/refresh', 'Rotate the session once using its unexpired Refresh token in the Authorization Bearer header.', auth: true, returns: $tokenPair),
             'authentication.tokens.list' => self::entry('GET', $base.'/lookup-issued-tokens', 'List issued session metadata for the selected identity with session-management permission.', auth: true,

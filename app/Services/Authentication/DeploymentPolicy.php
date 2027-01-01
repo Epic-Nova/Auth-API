@@ -117,9 +117,27 @@ final class DeploymentPolicy
 
     public function permits(array $grants, string $environment, string $deployment): bool
     {
-        if (! in_array($environment, self::ENVIRONMENTS, true) || ! in_array($deployment, self::DEPLOYMENTS, true)
-            || ! in_array('com.epicnova.permissions.environments.'.$environment, $grants['Permissions'], true)
+        if (! in_array('com.epicnova.permissions.environments.'.$environment, $grants['Permissions'], true)
             || ! in_array('com.epicnova.permissions.deployments.'.$deployment, $grants['Permissions'], true)) {
+            return false;
+        }
+
+        return $this->policyAllows($grants, $environment, $deployment);
+    }
+
+    /** Portal navigation only. Never grant a workload scope, instance bypass or operator ticket. */
+    public function permitsPortalNetwork(array $grants, string $environment, string $deployment, string $shard): bool
+    {
+        return ($grants['token_use'] ?? null) === PortalAccountAccess::USE
+            && in_array(\App\Services\NetworkApplicationOwnership::ROLE, $grants['Roles'], true)
+            && self::validShard($shard) && $shard === config('infrastructure.auth_shard_identifier')
+            && Shard::query()->where('bIsActive', true)->where('bApplicationProgrammingInterface', true)->whereKey($shard)->exists()
+            && $this->policyAllows($grants, $environment, $deployment);
+    }
+
+    private function policyAllows(array $grants, string $environment, string $deployment): bool
+    {
+        if (! in_array($environment, self::ENVIRONMENTS, true) || ! in_array($deployment, self::DEPLOYMENTS, true)) {
             return false;
         }
 

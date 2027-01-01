@@ -387,6 +387,37 @@ test('published gateway discovery resolves a real Nova ID portal deployment bear
             ->and($claims['token_use'])->toBe(PortalAccountAccess::USE)
             ->and($claims['client_id'])->toBe($client->getKey());
 
+        $network = [...$target, 'network' => 'studio', 'bMinimizeTokenSize' => true];
+        $this->withToken($parent)->postJson($exchange, [...$network, 'network' => 'untrusted/path'])->assertUnprocessable();
+        $this->withToken($parent)->postJson($exchange, [...$network, 'bMinimizeTokenSize' => false])->assertForbidden();
+        $scoped = $this->withToken($parent)->postJson($exchange, $network)->assertOk()->json('access_token');
+        $binding = app(BearerTokenService::class)->resolvePayloadFromBearer($scoped);
+        expect($binding['Network'])->toBe('studio')->and($binding['Environment'])->toBe('development')
+            ->and($binding['Deployment'])->toBe('testing')->and($binding['jti'])->not->toBe($claims['jti']);
+        $this->withToken($scoped)->postJson($exchange, $network)->assertUnauthorized();
+        $this->withToken($scoped)->postJson('/api/v1/internal/deployment/verify', ['instance_id' => 'auth-1'] + $target,
+            ['X-Infra-Authority' => $this->secret])->assertForbidden();
+        $role = \App\Services\NetworkApplicationOwnership::ROLE;
+        Role::query()->firstOrCreate(['RoleIdentifier' => $role]);
+        $reference = AuthenticatableRoleReference::query()->create([
+            'AuthenticatableRoleReferenceIdentifier' => (string) Str::ulid(),
+            'RoleIdentifier' => $role, 'AuthenticatableIdentifier' => $id,
+        ]);
+        $admin = $portal->issue(Authenticatable::query()->findOrFail($id), $client)['access_token'];
+        $destination = [...$network, 'environment' => 'staging', 'deployment' => 'beta'];
+        $this->withToken($admin)->postJson($exchange, $destination)->assertForbidden();
+        $original = config('infrastructure.auth_shard_identifier');
+        config(['infrastructure.auth_shard_identifier' => $target['shard']]);
+        $this->withToken($parent)->postJson($exchange, $destination)->assertForbidden();
+        $bound = $this->withToken($admin)->postJson($exchange, $destination)->assertOk()->json('access_token');
+        $this->withToken($bound)->postJson('/api/v1/authentication/validate')->assertOk()->assertJsonPath('payload.Network', 'studio');
+        config(['infrastructure.gateway_access.deployment.beta.Roles' => ['extra']]);
+        $this->withToken($admin)->postJson($exchange, $destination)->assertForbidden();
+        config(['infrastructure.gateway_access.deployment.beta.Roles' => []]);
+        $reference->delete();
+        expect(fn () => app(BearerTokenService::class)->resolvePayloadFromBearer($bound))->toThrow(RuntimeException::class);
+        config(['infrastructure.auth_shard_identifier' => $original]);
+
         $protected = $resolve.http_build_query(['method' => 'GET', 'path' => '/api/v1/accounts/list']);
         $this->withToken($access)->getJson($protected, $authority)
             ->assertOk()->assertJsonPath('data.operation', 'accounts.list')->assertJsonPath('forward_bearer', true);

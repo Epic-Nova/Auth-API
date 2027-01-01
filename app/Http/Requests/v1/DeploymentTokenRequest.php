@@ -21,9 +21,10 @@ final class DeploymentTokenRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'target' => ['required', 'array:environment,deployment,shard,bMinimizeTokenSize'],
+            'target' => ['required', 'array:environment,deployment,shard,bMinimizeTokenSize,network'],
             'target.environment' => ['required', Rule::in(DeploymentPolicy::ENVIRONMENTS)],
             'target.deployment' => ['required', Rule::in(DeploymentPolicy::DEPLOYMENTS)],
+            'target.network' => ['sometimes', 'string', 'regex:~\A[a-z][a-z0-9-]{0,46}\z~'],
             'target.shard' => ['required', 'string', 'regex:'.DeploymentPolicy::SHARD_PATTERN],
             'target.bMinimizeTokenSize' => ['sometimes', 'boolean:strict'],
         ];
