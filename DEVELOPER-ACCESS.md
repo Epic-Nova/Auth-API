@@ -50,3 +50,27 @@ the controller runs. A protected field can require R, W, X, RW, RX, WX or RWX.
 Session inspection and the security log require Auth.Session.Manage. Counts refer
 to distinct account identities with an unexpired active access token. Audit
 records exclude before/after values and show the latest 100 changes.
+
+## Pre-registering a Nova ID
+
+The initial, already claimed network owner can check the published menus with
+`php artisan infra:owner-menus --account=<uuid>`. Only the explicit
+`--grant-platform-admin` switch grants platform administration to that owner.
+Renew the session after a role change. This reaches beyond network management.
+
+Platform administrators use **Auth API → Invitations** to reserve one email
+with up to sixteen eligible roles. The dashboard lists existing role identifiers
+under `com.epicnova.roles.*` except the platform administrator role. No roles are
+active before the recipient enters the ten digits and sets a password through
+the portal's Nova ID sign-in. Deliver the code separately over a private channel.
+Revocation leaves the address reserved. Replacement invalidates the old code.
+
+The owner image installs the reviewed Registration Code Provider in
+`/opt/celestia/registration-provider.php`. Its Git revision is
+`79c5a9afa2c2fb4c6747f4ce57c7faea08388357`. Auth checks the artifact digest,
+communicates through a private process pipe, and stores the opaque verification
+document under Laravel encryption in the Auth database. The provider issues a
+single-use code valid for 30 minutes and five attempts. A successful claim
+replaces this credential with a Password Provider credential in one transaction.
+The initial owner bootstrap reservation remains a separate recovery path.
+Revoke or finish live invitations before rotating the application key.

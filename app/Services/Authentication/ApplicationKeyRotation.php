@@ -199,6 +199,10 @@ final class ApplicationKeyRotation
             $this->refuse('unsupported_data');
         }
         $now = now();
+        if ($db->getSchemaBuilder()->hasTable('AccountInvitations') && $db->table('AccountInvitations')
+            ->whereNotNull('Credential')->where('Remaining', '>', 0)->where('ExpiresAt', '>', $now->timestamp)->exists()) {
+            $this->refuse('owner_activation');
+        }
         if ($db->table('OwnerReservations')->whereNotNull('CodeMac')->whereNull('ClaimedAt')
             ->where('ExpiresAt', '>', $now->timestamp)->exists()) {
             $this->refuse('owner_activation');

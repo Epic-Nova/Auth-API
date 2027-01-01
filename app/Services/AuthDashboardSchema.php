@@ -10,6 +10,15 @@ final class AuthDashboardSchema
     {
         return ['version' => 1, 'sections' => [
             self::accounts(),
+            self::section('invitations', 'Invitations', [
+                self::list('accounts.invitations.list', 'Pending accounts', 'invitations', [
+                    'email' => 'Email address', 'roles' => 'Roles', 'state' => 'Status', 'expires_at' => 'Expires',
+                ]),
+                self::action('accounts.invitations.issue', 'Pre-register account', 'create', [], null, [
+                    self::field('email', 'Email address'), self::field('roles', 'Roles on activation'),
+                ]),
+                self::action('accounts.invitations.revoke', 'Revoke code', 'remove', ['id' => 'id']),
+            ]),
             self::profiles(),
             self::section('sessions', 'Security log', [
                 self::list('authentication.audit.updates', 'Recent changes', 'update_logs', [

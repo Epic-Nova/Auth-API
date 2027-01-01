@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\APIVersionController;
 use App\Http\Controllers\v1\AccountController;
+use App\Http\Controllers\v1\AccountInvitationController;
 use App\Http\Controllers\v1\AccountRoleController;
 use App\Http\Controllers\v1\AccountSettingsController;
 use App\Http\Controllers\v1\AccountSettingsProfileController;
@@ -274,6 +275,9 @@ Route::prefix('v1/attachable-data')->controller(AttachableDataController::class)
 });
 
 Route::middleware(['auth.bearer', 'required.role:com.epicnova.roles.admin'])->group(function (): void {
+    Route::get('/v1/account-invitations', [AccountInvitationController::class, 'index']);
+    Route::post('/v1/account-invitations', [AccountInvitationController::class, 'store'])->middleware('throttle:20,1,account-invitations');
+    Route::delete('/v1/account-invitations/{id}', [AccountInvitationController::class, 'destroy'])->whereUuid('id');
     Route::get('/v1/accounts/{id}/roles', [AccountRoleController::class, 'index'])->whereUuid('id');
     Route::post('/v1/accounts/{id}/roles', [AccountRoleController::class, 'store'])->whereUuid('id');
     $features = [

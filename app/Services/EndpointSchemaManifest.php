@@ -222,6 +222,13 @@ final class EndpointSchemaManifest
         $noteId = ['note_identifier' => 'string'];
 
         return [
+            'accounts.invitations.list' => self::entry('GET', '/api/v1/account-invitations', 'List pending accounts and assignable roles.', auth: true,
+                optionalQuery: ['page' => 'integer'], returns: ['invitations' => 'array', 'available_roles' => 'array', 'provider_ready' => 'boolean', 'page' => 'integer', 'pages' => 'integer']),
+            'accounts.invitations.issue' => self::entry('POST', '/api/v1/account-invitations', 'Pre-register an email or replace a pending code.', auth: true,
+                body: ['email' => 'string', 'roles' => 'array'], optionalBody: ['replace' => 'string'],
+                returns: ['id' => 'string', 'code' => 'string', 'expires_at' => 'integer']),
+            'accounts.invitations.revoke' => self::entry('DELETE', '/api/v1/account-invitations/{id}', 'Disable this activation code.', auth: true,
+                pathFields: ['id' => 'string'], returns: ['revoked' => 'boolean']),
             'accounts.list' => self::entry('GET', $accounts.'/list', 'List Accounts for an administrator.', auth: true,
                 optionalQuery: ['page' => 'integer', 'per_page' => 'integer'], returns: ['data' => 'array', 'pagination' => 'object']),
             'accounts.lookup' => self::entry('GET', $accounts.'/lookup', 'Look up an Account for an administrator.', auth: true, query: $accountId, returns: self::status('account')),
@@ -373,9 +380,9 @@ final class EndpointSchemaManifest
                 body: ['client_id' => 'string', 'device_code' => 'string', 'code_verifier' => 'string'],
                 optionalBody: ['wait_seconds' => 'integer'],
                 returns: ['access_token' => 'string', 'token_type' => 'string', 'expires_in' => 'integer']),
-            'authentication.reservations.check' => self::entry('POST', $base.'/reservations/check', 'Check a private Portal owner reservation.', public: false,
+            'authentication.reservations.check' => self::entry('POST', $base.'/reservations/check', 'Check a private Portal reservation.', public: false,
                 body: $clientCredentials + ['identifier' => 'string'], returns: ['reserved' => 'boolean']),
-            'authentication.reservations.claim' => self::entry('POST', $base.'/reservations/claim', 'Claim the reserved owner Account through the confidential Portal client.', public: false,
+            'authentication.reservations.claim' => self::entry('POST', $base.'/reservations/claim', 'Activate a reserved Account through the confidential Portal client.', public: false,
                 body: $clientCredentials + ['identifier' => 'string', 'code' => 'string', 'password' => 'string'], returns: ['claimed' => 'boolean']),
             'authentication.challenges.start' => self::entry('POST', $base.'/challenges', 'Discover first-factor providers or start the selected Nova ID challenge.', public: false,
                 body: ['identifier' => 'string', 'client_id' => 'string'], optionalBody: ['provider_id' => 'string', 'intent' => 'string'],

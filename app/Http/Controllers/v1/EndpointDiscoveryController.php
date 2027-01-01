@@ -70,7 +70,8 @@ final class EndpointDiscoveryController extends Controller
         $canOAuth = $platformAdmin || DeveloperAccess::resolve($caller) !== null;
         $canSessions = in_array('Auth.Session.Manage', (array) ($caller['Permissions'] ?? []), true);
         $canManageProfiles = $platformAdmin || $ownership->verifiedOwner($caller) !== null;
-        $endpoints = array_values(array_filter($endpoints, fn (array $endpoint): bool => (! str_starts_with($endpoint['operation'], 'oauth-management.') || $canOAuth)
+        $endpoints = array_values(array_filter($endpoints, fn (array $endpoint): bool => (! str_starts_with($endpoint['operation'], 'accounts.invitations.') || $platformAdmin)
+            && (! str_starts_with($endpoint['operation'], 'oauth-management.') || $canOAuth)
             && (! str_starts_with($endpoint['operation'], 'network-admin.server-profiles.')
                 || ($canManageProfiles && ($platformAdmin || $endpoint['operation'] !== 'network-admin.server-profiles.create-hosted')))));
         $dashboard = null;
@@ -102,7 +103,8 @@ final class EndpointDiscoveryController extends Controller
             'route_binding' => ConfirmPublishedAuthOperation::VERSION,
             'data' => array_slice($endpoints, ($page - 1) * $perPage, $perPage),
             'pagination' => ['page' => $page, 'per_page' => $perPage, 'total' => count($endpoints)],
-        ] + ($dashboard === null ? [] : ['dashboard' => $dashboard]), 200, ['Cache-Control' => 'no-store', 'Vary' => 'Authorization']);
+        ] + ($page === 1 && $caller !== [] ? ['dashboard_access' => $platformAdmin ? 'platform-admin' : ($canManageProfiles ? 'network-admin' : 'member')] : [])
+            + ($dashboard === null ? [] : ['dashboard' => $dashboard]), 200, ['Cache-Control' => 'no-store', 'Vary' => 'Authorization']);
     }
 
     public function resolve(Request $request, Router $router, EndpointDiscoveryCatalog $catalog, BearerTokenService $tokens): JsonResponse

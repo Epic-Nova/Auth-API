@@ -13,6 +13,7 @@ foreach (['environment' => ['production', 'staging', 'development'], 'deployment
 }
 
 return [
+    'registration_provider' => env('NOVA_REGISTRATION_PROVIDER', '/opt/celestia/registration-provider.php'),
     'gateway_access' => $gatewayAccess,
     'gateway_verifications_per_minute' => env('INFRA_GATEWAY_VERIFICATIONS_PER_MINUTE', 60000),
     'dev_sandbox' => env('INFRA_DEV_SANDBOX'),

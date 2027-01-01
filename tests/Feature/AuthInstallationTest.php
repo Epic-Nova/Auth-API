@@ -18,6 +18,8 @@ use App\Services\AttachmentAccess;
 use App\Services\Authentication\DeploymentPolicy;
 use App\Services\Authentication\OwnerReservation;
 use App\Services\Authentication\ProviderContractRelease;
+use App\Services\Authentication\RegistrationProvider;
+use App\Services\BearerTokenService;
 use App\Services\EndpointSchemaManifest;
 use App\Services\EndpointSchemaPublication;
 use App\Services\ServerWorkloadPrivileges;
@@ -265,6 +267,79 @@ test('only a reserved owner can finish the initial network administrator login',
         $this->postJson('/api/v1/authentication/challenges/'.$challenge['challenge_id'].'/steps/password', [
             'client_id' => $id, 'submission_nonce' => $challenge['submission_nonce'], 'fields' => ['password' => $password],
         ])->assertOk()->assertJsonPath('status', 'complete');
+
+        $this->travel(2)->minutes(); // A later Portal session has a fresh activation throttle window.
+        $input = ['--account' => $account];
+        if (getenv('NOVA_REGISTRATION_TEST_PHP')) {
+            config(['infrastructure.registration_php' => getenv('NOVA_REGISTRATION_TEST_PHP')]);
+        }
+        if (! getenv('NOVA_REGISTRATION_PROVIDER')) {
+            $registration = $this->mock(RegistrationProvider::class);
+            $registration->shouldReceive('installed')->andReturnTrue();
+            $registration->shouldReceive('issue')->andReturnUsing(function (string $binding): array {
+                $code = sprintf('%010d', random_int(0, 9999999999));
+
+                return ['attempts' => 5, 'expires_at' => time() + 1800, 'code' => $code, 'replacement_document' => hash('sha256', $binding.$code)];
+            });
+            $registration->shouldReceive('verify')->andReturnUsing(fn ($binding, $document, $code) => hash_equals($document, hash('sha256', $binding.$code)));
+        }
+        $file = tempnam(sys_get_temp_dir(), 'auth-profile-');
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        file_put_contents($file, openssl_pkey_get_details($key)['key']);
+        config(['infrastructure.auth_profile_key_file' => $file]);
+        try {
+            $this->artisan('infra:install-auth', ['--with-profile' => true])->assertSuccessful();
+        } finally {
+            unlink($file);
+        }
+        $this->artisan('auth:permissions --sync')->assertSuccessful();
+        $this->artisan('nova:publish-api-schema')->assertSuccessful();
+        $this->artisan('infra:owner-menus', $input)->assertSuccessful();
+        expect(AuthenticatableRoleReference::where('AuthenticatableIdentifier', $account)->count())->toBe(1);
+        $this->artisan('infra:owner-menus', ['--account' => (string) Str::uuid(), '--grant-platform-admin' => true])->assertFailed();
+        $tokens = $this->mock(BearerTokenService::class);
+        $claims = ['jti' => 'portal', 'sub' => ['account_id:'.$account, 'authenticatable_id:'.$account],
+            'Roles' => ['com.epicnova.roles.network-administrator'], 'Permissions' => []];
+        $tokens->shouldReceive('resolvePayloadFromBearer')->with('network')->andReturn($claims);
+        $admin = $claims;
+        $admin['Roles'][] = 'com.epicnova.roles.admin';
+        $tokens->shouldReceive('resolvePayloadFromBearer')->with('admin')->andReturn($admin);
+        $path = '/api/v1/account-invitations';
+        $discovery = '/api/v1/discovery/endpoints?per_page=50';
+        $this->withToken('network')->getJson($path)->assertForbidden();
+        $this->getJson($discovery)->assertOk()->assertJsonPath('dashboard_access', 'network-admin')->assertJsonMissing(['id' => 'invitations']);
+        $this->withToken('admin')->getJson($path)->assertForbidden();
+        $this->artisan('infra:owner-menus', $input + ['--grant-platform-admin' => true])->assertSuccessful();
+        $this->artisan('infra:owner-menus', $input + ['--grant-platform-admin' => true])->assertSuccessful();
+        expect(AuthenticatableRoleReference::where('AuthenticatableIdentifier', $account)->count())->toBe(2);
+        $this->getJson($discovery)->assertOk()->assertJsonPath('dashboard_access', 'platform-admin')
+            ->assertJsonFragment(['id' => 'invitations'])->assertJsonFragment(['operation' => 'accounts.invitations.issue']);
+        $invite = ['email' => 'teammate@example.test', 'roles' => ['com.epicnova.roles.employee', 'com.epicnova.roles.developer']];
+        $this->postJson($path, ['roles' => ['com.epicnova.roles.admin']] + $invite)->assertUnprocessable();
+        $this->postJson($path, ['email' => $email] + $invite)->assertConflict();
+        $issued = $this->postJson($path, $invite)->assertCreated()->json();
+        $this->postJson($path, $invite)->assertConflict();
+        $listing = $this->getJson($path)->assertOk()->assertJsonPath('invitations.0.email', $invite['email']);
+        expect($issued['code'])->toMatch('/^\d{10}$/D')
+            ->and($listing->getContent())->not->toContain($issued['code'])
+            ->and(DB::connection('AuthConnection')->table('AccountInvitations')->sole()->Credential)->not->toContain($issued['code'])
+            ->and(Account::count())->toBe(1)->and(AuthenticatableRoleReference::where('AuthenticatableIdentifier', $issued['id'])->count())->toBe(0);
+        $replace = $invite + ['replace' => $issued['id']];
+        $second = $this->postJson($path, $replace)->assertCreated()->json();
+        $claimData = ['identifier' => $invite['email'], 'password' => $password] + $client;
+        $this->withoutToken()->postJson($check, $claimData)->assertOk()->assertJsonPath('reserved', true);
+        $this->postJson($claim, $claimData + ['code' => $issued['code']])->assertUnprocessable();
+        $this->withToken('admin')->deleteJson($path.'/'.$issued['id'])->assertOk();
+        $this->withoutToken()->postJson($claim, $claimData + ['code' => $second['code']])->assertUnprocessable();
+        $fresh = $this->withToken('admin')->postJson($path, $replace)->assertCreated()->json();
+        $activation = $claimData + ['code' => $fresh['code']];
+        $this->withoutToken()->postJson($claim, $activation)->assertOk()->assertJsonPath('claimed', true);
+        $this->postJson($claim, $activation)->assertUnprocessable();
+        expect(AuthenticatableRoleReference::where('AuthenticatableIdentifier', $issued['id'])->pluck('RoleIdentifier')->all())
+            ->toEqualCanonicalizing($invite['roles'])
+            ->and(DB::connection('AuthConnection')->table('AccountInvitations')->count())->toBe(0)
+            ->and(Account::count())->toBe(2);
+        $this->withToken('admin')->postJson($path, $replace)->assertConflict();
     } finally {
         foreach ($paths as $name => $file) {
             putenv($name);

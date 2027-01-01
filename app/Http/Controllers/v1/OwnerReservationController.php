@@ -4,21 +4,26 @@ namespace App\Http\Controllers\v1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\v1\OwnerReservationRequest;
+use App\Services\Authentication\AccountInvitations;
 use App\Services\Authentication\OwnerReservation;
 use Illuminate\Http\JsonResponse;
 use Throwable;
 
 final class OwnerReservationController extends Controller
 {
-    public function check(OwnerReservationRequest $request, OwnerReservation $reservation): JsonResponse
+    public function check(OwnerReservationRequest $request, OwnerReservation $reservation, AccountInvitations $invitations): JsonResponse
     {
-        return response()->json(['reserved' => $reservation->available($request->validated('identifier'))], 200, ['Cache-Control' => 'no-store']);
+        $email = $request->validated('identifier');
+
+        return response()->json(['reserved' => $reservation->available($email) || $invitations->available($email)], 200, ['Cache-Control' => 'no-store']);
     }
 
-    public function claim(OwnerReservationRequest $request, OwnerReservation $reservation): JsonResponse
+    public function claim(OwnerReservationRequest $request, OwnerReservation $reservation, AccountInvitations $invitations): JsonResponse
     {
         try {
-            $claimed = $reservation->claim($request->validated('identifier'), $request->validated('code'), $request->validated('password'));
+            $email = $request->validated('identifier');
+            $service = $reservation->available($email) ? $reservation : $invitations;
+            $claimed = $service->claim($email, $request->validated('code'), $request->validated('password'));
         } catch (Throwable) {
             return response()->json(['claimed' => false], 503, ['Cache-Control' => 'no-store']);
         }
