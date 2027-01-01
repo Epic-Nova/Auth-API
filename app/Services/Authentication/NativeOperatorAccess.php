@@ -5,7 +5,6 @@ namespace App\Services\Authentication;
 use App\Http\Middleware\ConfirmPublishedAuthOperation;
 use App\Models\Authentication\Authenticatable;
 use App\Models\Authentication\IssuedToken;
-use App\Services\AuthDashboardSchema;
 use App\Services\EndpointDiscoveryCatalog;
 use App\Traits\IssuedTokenTrait;
 use App\Traits\LoginTokenTrait;
@@ -30,6 +29,46 @@ final class NativeOperatorAccess
     public const string CLIENT = 'celestia-native';
 
     private const int TOKEN_SECONDS = 300;
+
+    /** Adding a web dashboard action must never expand an issued native token's scope. */
+    private const array AUTH_OPERATIONS = [
+        'accounts.delete', 'accounts.invitations.issue', 'accounts.invitations.list', 'accounts.invitations.revoke',
+        'accounts.list', 'accounts.lookup', 'accounts.notes.create', 'accounts.notes.delete', 'accounts.notes.list',
+        'accounts.notes.lookup', 'accounts.notes.update', 'accounts.roles.assign', 'accounts.roles.list',
+        'accounts.show', 'accounts.update',
+        'approval-entities.create', 'approval-entities.data.create', 'approval-entities.data.delete',
+        'approval-entities.data.list', 'approval-entities.data.update', 'approval-entities.delete',
+        'approval-entities.list', 'approval-entities.show', 'approval-entities.update',
+        'attachable-data.temporary.detach', 'attachable-data.temporary.update', 'attachable-data.types.create',
+        'attachable-data.types.delete', 'attachable-data.types.list', 'attachable-data.types.lookup',
+        'attachable-data.types.update', 'attachable-data.values.attach', 'attachable-data.values.detach',
+        'authentication-providers.attachments.create', 'authentication-providers.attachments.delete',
+        'authentication-providers.attachments.list', 'authentication-providers.attachments.update',
+        'authentication-providers.blacklist.create', 'authentication-providers.blacklist.delete',
+        'authentication-providers.blacklist.list', 'authentication-providers.contracts', 'authentication-providers.create',
+        'authentication-providers.delete', 'authentication-providers.list', 'authentication-providers.show',
+        'authentication-providers.update',
+        'authentication.audit.updates', 'authentication.logout', 'authentication.tokens.list',
+        'authentication.tokens.revoke', 'authentication.tokens.revoke-all', 'authentication.validate',
+        'authorisation.permissions.create', 'authorisation.permissions.delete', 'authorisation.permissions.list',
+        'authorisation.permissions.lookup', 'authorisation.permissions.update', 'authorisation.roles.create',
+        'authorisation.roles.delete', 'authorisation.roles.list', 'authorisation.roles.show', 'authorisation.roles.update',
+        'authorisation.scopes.create', 'authorisation.scopes.delete', 'authorisation.scopes.list',
+        'authorisation.scopes.lookup', 'authorisation.scopes.update',
+        'bans.appeals.create', 'bans.appeals.delete', 'bans.appeals.list', 'bans.appeals.lookup',
+        'bans.appeals.update', 'bans.create', 'bans.delete', 'bans.evidence.create', 'bans.evidence.delete',
+        'bans.evidence.list', 'bans.evidence.lookup', 'bans.evidence.update', 'bans.list', 'bans.lookup',
+        'bans.show', 'bans.update',
+        'network-admin.mesh.snapshot', 'network-admin.server-profiles.attachments', 'network-admin.server-profiles.create',
+        'network-admin.server-profiles.create-hosted', 'network-admin.server-profiles.list', 'network-admin.server-profiles.show',
+        'network-admin.server-profiles.temporary', 'network-admin.server-profiles.update',
+        'oauth-management.clients.create', 'oauth-management.clients.delete', 'oauth-management.clients.list',
+        'oauth-management.clients.show', 'oauth-management.clients.update',
+        'profiles.create', 'profiles.delete', 'profiles.list', 'profiles.lookup', 'profiles.rejections.create',
+        'profiles.rejections.delete', 'profiles.rejections.lookup', 'profiles.reservations.create',
+        'profiles.reservations.delete', 'profiles.reservations.lookup', 'profiles.show', 'profiles.update',
+        'shards.create', 'shards.delete', 'shards.list', 'shards.lookup', 'shards.show', 'shards.update',
+    ];
 
     public function __construct(
         private PortalAccountAccess $portal,
@@ -102,16 +141,7 @@ final class NativeOperatorAccess
 
     public static function allowsAuthOperation(string $operation): bool
     {
-        if (in_array($operation, ['authentication.logout', 'authentication.validate', 'network-admin.mesh.snapshot'], true)) {
-            return true;
-        }
-        foreach (AuthDashboardSchema::document()['sections'] as $section) {
-            if (in_array($operation, array_column($section['operations'], 'operation'), true)) {
-                return true;
-            }
-        }
-
-        return false;
+        return in_array($operation, self::AUTH_OPERATIONS, true);
     }
 
     private function allowsRequest(Request $request): bool

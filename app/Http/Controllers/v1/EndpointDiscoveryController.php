@@ -56,7 +56,8 @@ final class EndpointDiscoveryController extends Controller
                 ['Cache-Control' => 'no-store', 'Vary' => 'Authorization']);
         }
         $endpoints = $catalog->endpoints(authenticated: $caller !== []);
-        if (NativeOperatorAccess::recognizes($caller)) {
+        $native = NativeOperatorAccess::recognizes($caller);
+        if ($native) {
             $contracts = EndpointSchemaManifest::contracts();
             $endpoints = array_values(array_filter(
                 $endpoints,
@@ -69,7 +70,8 @@ final class EndpointDiscoveryController extends Controller
         $platformAdmin = $ownership->verifiedPlatformAdmin($caller) !== null;
         $canOAuth = $platformAdmin || DeveloperAccess::resolve($caller) !== null;
         $canSessions = in_array('Auth.Session.Manage', (array) ($caller['Permissions'] ?? []), true);
-        $canManageProfiles = $platformAdmin || $ownership->verifiedOwner($caller) !== null;
+        $networkOwner = $ownership->verifiedOwner($caller) !== null;
+        $canManageProfiles = $platformAdmin || $networkOwner;
         $endpoints = array_values(array_filter($endpoints, fn (array $endpoint): bool => (! str_starts_with($endpoint['operation'], 'accounts.invitations.') || $platformAdmin)
             && (! str_starts_with($endpoint['operation'], 'oauth-management.') || $canOAuth)
             && (! str_starts_with($endpoint['operation'], 'network-admin.server-profiles.')
@@ -93,8 +95,18 @@ final class EndpointDiscoveryController extends Controller
                     return $section;
                 }, array_intersect_key($sections, $visible)));
             }
-            $visibleEndpoints = array_filter($endpoints, fn (array $endpoint): bool => ($canSessions || (! str_starts_with($endpoint['operation'], 'authentication.tokens.') && ! str_starts_with($endpoint['operation'], 'authentication.audit.'))) && ($canManageAttachments
-                || ! str_starts_with($endpoint['operation'], 'attachable-data.') || $endpoint['method'] === 'GET'));
+            $visibleEndpoints = array_filter($endpoints, static function (array $endpoint) use ($canSessions, $canManageAttachments, $networkOwner, $native): bool {
+                $operation = $endpoint['operation'];
+
+                return match (true) {
+                    $operation === 'network-admin.applications.list' => $networkOwner,
+                    $operation === 'network-admin.mesh.snapshot' => $native && $networkOwner,
+                    str_starts_with($operation, 'authentication.tokens.'), str_starts_with($operation, 'authentication.audit.') => $canSessions,
+                    str_starts_with($operation, 'attachable-data.temporary.') => $canManageAttachments,
+                    str_starts_with($operation, 'attachable-data.') => $canManageAttachments || $endpoint['method'] === 'GET',
+                    default => true,
+                };
+            });
             $dashboard = DashboardSchemaPublication::project($document, array_column($visibleEndpoints, 'operation'));
         }
 

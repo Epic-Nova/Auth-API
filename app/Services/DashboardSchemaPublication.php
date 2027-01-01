@@ -95,7 +95,7 @@ final class DashboardSchemaPublication
     {
         if (! is_array($document) || ($document['version'] ?? null) !== 1
             || ! is_array($document['sections'] ?? null) || ! array_is_list($document['sections'])
-            || count($document['sections']) > 16) {
+            || count($document['sections']) > 64) {
             return null;
         }
 
@@ -104,7 +104,7 @@ final class DashboardSchemaPublication
         foreach ($document['sections'] as $section) {
             if (! is_array($section) || ! self::identifier($section['id'] ?? null, '/^[a-z][a-z0-9-]{0,39}$/D')
                 || ! self::label($section['label'] ?? null) || ! is_array($section['operations'] ?? null)
-                || ! array_is_list($section['operations']) || count($section['operations']) > 24) {
+                || ! array_is_list($section['operations']) || count($section['operations']) > 64) {
                 continue;
             }
             $actions = [];
@@ -124,7 +124,7 @@ final class DashboardSchemaPublication
                         $action['accountPanel']['selfService'] = 'account-settings';
                     }
                 }
-                if (is_array($item['columns'] ?? null) && array_is_list($item['columns']) && count($item['columns']) <= 12) {
+                if (is_array($item['columns'] ?? null) && array_is_list($item['columns']) && count($item['columns']) <= 32) {
                     foreach ($item['columns'] as $column) {
                         if (is_array($column) && self::identifier($column['key'] ?? null, '/\A[A-Za-z][A-Za-z0-9_]{0,63}(?:\.[A-Za-z][A-Za-z0-9_]{0,63}){0,2}\z/')
                             && self::label($column['label'] ?? null)) {

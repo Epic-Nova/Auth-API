@@ -9,8 +9,10 @@ use App\Models\Authorisation\AuthenticatableRoleReference;
 use App\Models\Authorisation\Permission;
 use App\Models\Authorisation\Role;
 use App\Models\Authorisation\Scope;
+use App\Services\AuthDashboardSchema;
 use App\Services\Authentication\NativeOperatorAccess;
 use App\Services\BearerTokenService;
+use App\Services\DashboardSchemaPublication;
 use App\Services\EndpointSchemaManifest;
 use App\Services\EndpointSchemaPublication;
 use App\Services\NetworkApplicationOwnership;
@@ -309,6 +311,57 @@ test('declines altered publication bindings and blocks generic edits to the atta
     $this->withoutToken()->getJson($catalog.'/shards.lookup')->assertOk();
 });
 
+test('every published route has reviewed editor placements or a dedicated flow and independent native scope', function (): void {
+    $coverage = json_decode(file_get_contents(base_path('tests/Fixtures/auth-editor-coverage.json')), true, flags: JSON_THROW_ON_ERROR);
+    $contracts = EndpointSchemaManifest::contracts();
+    $dashboard = AuthDashboardSchema::document();
+    $projected = DashboardSchemaPublication::project($dashboard, array_keys($contracts));
+    expect(array_keys($coverage))->toBe(array_keys($contracts))
+        ->and($projected)->toEqual($dashboard);
+    $placements = [];
+    foreach ($projected['sections'] as $section) {
+        foreach ($section['operations'] as $item) {
+            $id = $item['operation'];
+            $placements[$id][] = $section['id'];
+            $contract = $contracts[$id];
+            $inputs = array_column([...$contract['required'], ...$contract['optional']], 'name');
+            $fields = [...array_keys($item['bindings'] ?? []), ...array_column($item['fields'] ?? [], 'name')];
+            expect(array_diff($inputs, $fields, ['page', 'per_page', 'search']))->toBe([])
+                ->and(array_diff($fields, $inputs))->toBe([])
+                ->and($fields)->toBe(array_unique($fields));
+            if (isset($item['resultPath'])) {
+                expect(array_column($contract['returns']['fields'], 'name'))->toContain($item['resultPath']);
+            }
+        }
+    }
+
+    $routes = [];
+    foreach (app('router')->getRoutes() as $route) {
+        foreach ($route->methods() as $method) {
+            $routes[$method.' /'.$route->uri()] = true;
+        }
+    }
+    foreach ($coverage as $id => $entry) {
+        expect($entry['route'])->toBe($contracts[$id]['method'].' '.$contracts[$id]['path'])
+            ->and(isset($routes[$entry['route']]))->toBeTrue()
+            ->and($placements[$id] ?? [])->toBe($entry['sections'] ?? [])
+            ->and(isset($entry['flow']))->toBe(! isset($placements[$id]))
+            ->and(NativeOperatorAccess::allowsAuthOperation($id))->toBe($entry['nativeBoundOperation']);
+    }
+    expect($placements)->toHaveCount(119)
+        ->and($coverage)->toHaveCount(144)
+        ->and(array_intersect_key($coverage, array_flip(DashboardSchemaPublication::STORAGE_OPERATIONS)))->toHaveCount(2)
+        ->and(array_intersect_key($coverage, array_flip(DashboardSchemaPublication::CDN_OPERATIONS)))->toHaveCount(3);
+
+    $page = [];
+    foreach (array_slice($contracts, 0, 20, true) as $operation => $contract) {
+        unset($contract['public']);
+        $contract['path'] = '/api/auth'.substr($contract['path'], 4);
+        $page[] = ['operation' => $operation] + $contract;
+    }
+    expect(strlen(json_encode(['dashboard' => $projected, 'data' => $page], JSON_THROW_ON_ERROR, 12)))->toBeLessThan(64512);
+});
+
 test('exports only the aliases authorized by the configured Shard and authenticates protected route discovery', function () {
     $server = endpointPublicationServer();
     $server->forceFill(['PublicRoutePrefix' => 'auth'])->save();
@@ -339,8 +392,27 @@ test('exports only the aliases authorized by the configured Shard and authentica
         ->and(collect($sections['roles']['operations'])->pluck('operation')->all())->toContain('authorisation.roles.update')
         ->and(collect($sections['shards']['operations'])->pluck('operation')->all())->toContain('shards.delete')
         ->and(collect($sections['attachable-data']['operations'])->pluck('operation')->all())->not->toContain('attachable-data.types.create');
-    $this->withToken('attachment-admin')->getJson($path.'?per_page=1')->assertOk()
-        ->assertJsonFragment(['operation' => 'attachable-data.types.create']);
+    $roles = collect($sections['roles']['operations'])->keyBy('operation');
+    expect(array_column($roles['authorisation.roles.create']['fields'], 'name'))->toBe(['role_identifier', 'parent_role_identifier'])
+        ->and($roles['authorisation.roles.lookup'])->not->toHaveKey('bindings')
+        ->and(array_column($roles['authorisation.roles.update']['fields'], 'name'))->toBe([
+            'parent_role_identifier', 'permission_identifiers', 'scope_identifiers', 'shard_identifiers', 'permission_collection_identifiers',
+        ])
+        ->and($sections->keys()->all())->not->toContain('temporary-attachments', 'access-sessions', 'sessions');
+    $attachments = $this->withToken('attachment-admin')->getJson($path.'?per_page=1')->assertOk()
+        ->assertJsonFragment(['operation' => 'attachable-data.types.create'])->json('dashboard.sections');
+    $temporary = collect($attachments)->firstWhere('id', 'temporary-attachments');
+    expect($temporary['parent'])->toBe('attachable-data')
+        ->and(array_column($temporary['operations'], 'operation'))->toBe([
+            'attachable-data.temporary.list', 'attachable-data.temporary.attach', 'attachable-data.temporary.update', 'attachable-data.temporary.detach',
+        ]);
+    $target = collect($temporary['operations'][1]['fields'])->firstWhere('name', 'AttachedOn');
+    expect(array_column($target['options'], 'value'))->not->toContain('AuthenticationProvider');
+    $tokens->shouldReceive('resolvePayloadFromBearer')->with('session-manager')->andReturn([
+        'jti' => 'session-fixture', 'Permissions' => ['Auth.Session.Manage'],
+    ]);
+    $sessions = $this->withToken('session-manager')->getJson($path)->assertOk()->json('dashboard.sections');
+    expect(array_column($sessions, 'id'))->toBe(['sessions', 'access-sessions']);
     $this->withToken('catalog-user')->getJson($path.'/network-admin.applications.list')->assertOk()
         ->assertJsonPath('data.path', '/api/auth/v1/network-admin/applications')
         ->assertJsonPath('data.authentication', 'required');
@@ -533,6 +605,11 @@ test('native network role validation resolves through the gateway and reflects l
     $operation = 'X-Epic-Nova-Auth-Operation';
     $this->withToken($token)->getJson($resolve.http_build_query(['method' => 'POST', 'path' => $path]))
         ->assertOk()->assertJsonPath('forward_bearer', true)->assertJsonPath('data.operation', 'authentication.validate');
+    $sections = $this->getJson('/api/v1/discovery/endpoints')->assertOk()->json('dashboard.sections');
+    $actions = collect($sections)->pluck('operations')->flatten(1)->pluck('operation')->all();
+    expect($actions)->toContain('network-admin.mesh.snapshot')
+        ->not->toContain('network-admin.applications.list', 'authorisation.roles.update', 'authentication.tokens.list');
+    $this->getJson($resolve.http_build_query(['method' => 'GET', 'path' => '/api/v1/network-admin/applications']))->assertNotFound();
     $this->getJson($resolve.http_build_query(['method' => 'DELETE', 'path' => '/api/v1/authentication/revoke']))->assertNotFound();
     $this->postJson($path)->assertUnauthorized();
     $this->postJson($path, [], [$operation => 'authentication.validate'])
